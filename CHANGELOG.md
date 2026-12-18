@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+### Security
+
+- Dependency updates for eight RustSec advisories reported by `cargo audit`:
+  `ed25519-dalek` 2.2 → 3.0, which brings `curve25519-dalek` 5.1
+  (RUSTSEC-2026-0620); `rustls-webpki` (RUSTSEC-2026-0382), `webpki-roots`
+  (RUSTSEC-2026-0381), `serde_json` (RUSTSEC-2026-0649, -0650, -0659), `url`
+  (RUSTSEC-2026-0592) and `quinn-udp` (RUSTSEC-2026-0538) by lockfile update.
+  `tokio` is updated for RUSTSEC-2026-0386, and four yanked crates
+  (`pin-project-lite`, `serde`, `serde_core`, `serde_derive`) are replaced.
+  The public API is unchanged. The minimum supported Rust version stays at 1.88.
+
 ## 0.5.1 — 2026-10-15
 
 ### Fixed
