@@ -109,6 +109,14 @@ impl ProviderPreferences {
         }
     }
 
+    /// Requires verified inference and denies data collection.
+    pub fn verified() -> Self {
+        Self {
+            min_privacy: Some("verified".to_owned()),
+            ..Self::confidential()
+        }
+    }
+
     /// Requires confidential compute plus provider-side end-to-end encryption.
     pub fn confidential() -> Self {
         Self {

@@ -207,6 +207,9 @@ async fn model_filters_are_encoded_without_hand_built_query_strings() {
 
 #[tokio::test]
 async fn privacy_filters_serialize_as_hard_requirements() {
+    let verified = ProviderPreferences::verified();
+    assert_eq!(verified.min_privacy.as_deref(), Some("verified"));
+    assert_eq!(verified.data_collection.as_deref(), Some("deny"));
     let preferences = ProviderPreferences::confidential();
     assert_eq!(preferences.min_privacy.as_deref(), Some("confidential"));
     assert_eq!(preferences.data_collection.as_deref(), Some("deny"));
