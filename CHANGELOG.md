@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.5.2
+
+- Support the `verified` privacy floor with data collection denied. The existing `confidential` spelling remains available.
 
 ### Security
 

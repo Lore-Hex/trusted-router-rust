@@ -958,7 +958,7 @@ dependencies = [
 
 [[package]]
 name = "quinn-udp"
-version = "0.5.16"
+version = "0.5.26"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "af66907df18639dcf4db56ca65490cabc4b27a97dbadd96f2926cca73298f016"
 dependencies = [
@@ -1562,7 +1562,7 @@ dependencies = [
 
 [[package]]
 name = "trusted-router"
-version = "0.5.1"
+version = "0.5.2"
 dependencies = [
  "async-stream",
  "base64",
@@ -1591,7 +1591,7 @@ dependencies = [
 
 [[package]]
 name = "trusted-router-ffi"
-version = "0.5.1"
+version = "0.5.2"
 dependencies = [
  "http",
  "serde_json",
