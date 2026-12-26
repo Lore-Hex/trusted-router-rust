@@ -88,7 +88,7 @@ impl Opener {
                     "the job's result key is kept elsewhere ({name}); open the job with that \
                      key to open its answers"
                 );
-                Err(SealedBatchError::job_file(
+                Err(SealedBatchError::of_file(
                     "result_key_missing",
                     message,
                     Some(file),

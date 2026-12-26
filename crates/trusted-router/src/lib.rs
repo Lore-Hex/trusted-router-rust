@@ -8,7 +8,6 @@
 #![deny(missing_docs, rustdoc::broken_intra_doc_links)]
 
 mod attestation;
-#[allow(dead_code, reason = "the calls that use these formats follow")]
 mod batches;
 mod blocking;
 mod client;
@@ -30,10 +29,11 @@ pub use attestation::{
     GCP_JWKS_URL,
 };
 pub use batches::{
-    Batches, DecapsulateFuture, ExternalResultKey, ReplacedBatch, ReplacedEvidence, SealedBatchEnd,
-    SealedBatchError, SealedBatchErrorKind, SealedBatchJob, SealedBatchOutcome, SealedBatchResult,
+    BatchPoolTerms, BatchRequest, Batches, DecapsulateFuture, ExternalResultKey, NewSealedBatch,
+    ReplacedBatch, ReplacedEvidence, SealedBatchCreate, SealedBatchEnd, SealedBatchError,
+    SealedBatchErrorKind, SealedBatchJob, SealedBatchOutcome, SealedBatchResult,
     SealedBatchResultStream, SealedBatchState, SealedBatchStatus, SealedBatchSummary,
-    SealedBatchUsage,
+    SealedBatchUsage, StoredSealedBatch,
 };
 #[cfg(feature = "blocking")]
 pub use blocking::BlockingClient;

@@ -15,9 +15,9 @@ use crate::batches::frame::{
 use crate::batches::hpke::{message_nonce, PrivateHalf, Schedule, Sender};
 use crate::batches::json::{parse, LoneSurrogate};
 use crate::batches::objects::{
-    check_run, detail_plaintext, finished_read, parse_sealed_create, pool_as_sent, read_answer,
-    read_one_spelling, rebuild, ApiSeal, FinalSummary, FinishedRead, OneSpelling, ReturnedAnswer,
-    SealBlock, SealedDetail, SignedRefusal,
+    check_run, detail_plaintext, error_code, finished_read, parse_sealed_create, pool_as_sent,
+    read_answer, read_one_spelling, rebuild, ApiSeal, FinalSummary, FinishedRead, OneSpelling,
+    ReturnedAnswer, SealBlock, SealedDetail, SignedRefusal,
 };
 use crate::batches::recipient::{check_public_half, require_suite, Opener};
 use crate::batches::reply::{
@@ -127,11 +127,18 @@ fn pool_of(value: &Value) -> Sealed<Option<PoolAsSent>> {
     pool.map(|pool| pool_as_sent(&pool)).transpose()
 }
 
-/// What the gateway makes of a sealed create: each request, or none for one that
-/// does not open under the header that the body gives with this owner. Request i
-/// is the i-th message of one HPKE context.
-pub(super) fn open_create(raw: &str, owner: &str, recipient: &PrivateHalf) -> Vec<Option<String>> {
-    let body = parse_sealed_create(raw.as_bytes()).unwrap();
+/// A sealed create as the gateway opens it.
+pub(super) struct OpenedCreate {
+    pub(super) header: Vec<u8>,
+    pub(super) enc: Vec<u8>,
+    /// Each request, or none for one that does not open under this header.
+    pub(super) requests: Vec<Option<String>>,
+}
+
+/// What the gateway makes of a sealed create, under the header that the body gives
+/// with this owner. Request i is the i-th message of one HPKE context.
+pub(super) fn open_create(raw: &[u8], owner: &str, recipient: &PrivateHalf) -> OpenedCreate {
+    let body = parse_sealed_create(raw).unwrap();
     let header = Header {
         suite: body.seal.suite,
         key_id: body.seal.key_id.clone(),
@@ -144,8 +151,9 @@ pub(super) fn open_create(raw: &str, owner: &str, recipient: &PrivateHalf) -> Ve
         result_public: body.seal.result_public.clone(),
         pool: body.pool.as_ref().map(|pool| pool.terms().unwrap()),
     };
+    let header = header.encode().unwrap();
     let shared = recipient.decapsulate(&body.seal.enc).unwrap();
-    let schedule = Schedule::new(&shared, &header.encode().unwrap());
+    let schedule = Schedule::new(&shared, &header);
     let aead = LessSafeKey::new(UnboundKey::new(&AES_256_GCM, &*schedule.key()).unwrap());
     let requests = body.requests.into_iter().zip(0u32..);
     let opened = requests.map(|(mut sealed, index)| {
@@ -155,7 +163,11 @@ pub(super) fn open_create(raw: &str, owner: &str, recipient: &PrivateHalf) -> Ve
             .ok()
             .map(|plaintext| String::from_utf8(plaintext.to_vec()).unwrap())
     });
-    opened.collect()
+    OpenedCreate {
+        requests: opened.collect(),
+        header,
+        enc: body.seal.enc,
+    }
 }
 
 /// The private half that an epoch's seed gives for X25519.
@@ -380,17 +392,18 @@ mod run {
         for case in x25519_cases(seen) {
             let private = sealing_private(&case);
             let owner = text(&case["owner"]);
-            let opened = open_create(text(&case["create_body_json"]), owner, &private);
+            let opened =
+                |body: &str, owner: &str| open_create(body.as_bytes(), owner, &private).requests;
+            let whole = opened(text(&case["create_body_json"]), owner);
             let requests = list(&case["requests"]).iter();
             let plaintexts: Vec<_> = requests
                 .map(|request| optional(&request["plaintext"]))
                 .collect();
-            assert_eq!(opened, plaintexts);
+            assert_eq!(whole, plaintexts);
             let bodies = list(&case["bodies_that_must_not_open"]);
             assert_eq!(bodies.len(), 12);
             for entry in bodies {
-                let opened =
-                    open_create(text(&entry["body_json"]), text(&entry["owner"]), &private);
+                let opened = opened(text(&entry["body_json"]), text(&entry["owner"]));
                 let first = opened.iter().position(Option::is_none);
                 let found = json!({ "opens": first.is_none(), "first_failing_index": first });
                 assert_eq!(found, entry["expect"], "{}", entry["variant"]);
@@ -634,10 +647,14 @@ mod run {
                 (Value::Null, answer) => text(answer).parse().unwrap(),
                 (status, _) => number(status) as u16,
             };
-            let read = verify_create_reply(&view, status, &b64(&entry["body_b64"]));
+            let body = b64(&entry["body_b64"]);
+            let read = verify_create_reply(&view, status, &body);
             let expect = &entry["expect"];
             match read {
-                Ok(CreateReply::Unsigned(code)) => assert_eq!(code, text(&expect["code"])),
+                Ok(CreateReply::Unsigned) => {
+                    let document = read_answer(&body, None, "").unwrap();
+                    assert_eq!(error_code(&document), Some(text(&expect["code"])));
+                }
                 Ok(CreateReply::Detail(detail)) => {
                     assert_eq!(expect["accepted"], true);
                     if let Some(opener) = result_key(&entry["case"]) {

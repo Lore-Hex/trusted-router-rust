@@ -26,7 +26,8 @@ use std::collections::HashSet;
 pub(super) const MAX_CREATE_REPLY: usize = 64 * 1024;
 /// A stored receipt that another instance hands on.
 pub(super) const MAX_HANDED_ON: usize = 4096;
-const MAX_REFUSAL_ANSWER: usize = 4096;
+/// The body of `409 sealing_key_expired`.
+pub(super) const MAX_REFUSAL_ANSWER: usize = 4096;
 const MAX_DETAIL: usize = 16 * 1024;
 /// The body of `400 sealed_request_rejected`: the detail, and what the gateway
 /// writes around it.

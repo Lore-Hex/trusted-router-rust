@@ -171,17 +171,18 @@ pub(super) fn check_answers(
     view: &BatchView,
 ) -> Sealed<(SealedBatchSummary, Vec<ReturnedAnswer>)> {
     let (summary, runs) = check_summary(summary, view)?;
-    answers.sort_by_key(|answer| answer.index);
-    let indexes = answers
-        .iter()
-        .map(|answer| usize::try_from(answer.index).ok());
-    if !indexes.eq((0..view.header.count).map(Some)) {
+    let place = |answer: &ReturnedAnswer| usize::try_from(answer.index).ok();
+    let mut places: Vec<_> = answers.iter().map(place).collect();
+    places.sort_unstable();
+    if !places.into_iter().eq((0..view.header.count).map(Some)) {
         let detail = "not exactly one answer for every index";
         return Err(SealedBatchError::failed_check(2, "answer_set", detail));
     }
-    for (answer, run) in answers.iter().zip(&runs) {
-        check_signed(answer, view, answer.run == *run)?;
+    for answer in &answers {
+        let run = place(answer).and_then(|place| runs.get(place));
+        check_signed(answer, view, run == Some(&answer.run))?;
     }
+    answers.sort_unstable_by_key(|answer| answer.index);
     Ok((summary, answers))
 }
 

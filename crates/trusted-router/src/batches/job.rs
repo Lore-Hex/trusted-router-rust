@@ -282,7 +282,7 @@ pub(super) fn job_file_bytes(job: &JobFile) -> Sealed<Zeroizing<String>> {
         )),
         Err(error) => {
             let message = format!("the job file would not reopen ({error}); it is not written");
-            Err(SealedBatchError::job_file(
+            Err(SealedBatchError::of_file(
                 error.reason().to_owned(),
                 message,
                 None,
@@ -347,7 +347,7 @@ pub(super) fn update_job_file(
         file.write(data.as_bytes())?;
         written = Some((data, file));
     }
-    Err(SealedBatchError::job_file(
+    Err(SealedBatchError::of_file(
         "job_file_changed",
         "the job file keeps changing while it is written",
         Some(&place.given),
@@ -357,11 +357,11 @@ pub(super) fn update_job_file(
 // --- reading ----------------------------------------------------------------------------
 
 fn invalid(message: impl Into<String>) -> SealedBatchError {
-    SealedBatchError::job_file("job_file_invalid", message, None)
+    SealedBatchError::of_file("job_file_invalid", message, None)
 }
 
 fn mismatch(message: &str) -> SealedBatchError {
-    SealedBatchError::job_file("job_file_mismatch", message, None)
+    SealedBatchError::of_file("job_file_mismatch", message, None)
 }
 
 /// An object of the job file with the members that it has to hold, and perhaps
@@ -592,11 +592,7 @@ fn check_version(document: &Json<'_>) -> Sealed<()> {
         }
         _ => format!("this library reads job files of version {VERSION}"),
     };
-    Err(SealedBatchError::job_file(
-        "job_file_version",
-        message,
-        None,
-    ))
+    Err(SealedBatchError::of_file("job_file_version", message, None))
 }
 
 /// The result key, which has to be the one that the header names.
@@ -625,7 +621,7 @@ fn result_key_of(top: &Members<'_, '_>, header: &Header) -> Sealed<HeldKey> {
             let seed = held.sized("private_seed")?;
             require_suite(suite)?;
             if PrivateHalf::from_seed(&seed).public().as_slice() != public {
-                return Err(SealedBatchError::job_file(
+                return Err(SealedBatchError::of_file(
                     "job_file_seed_mismatch",
                     "the job file's private_seed does not give its public_key; the file is refused",
                     None,
@@ -781,7 +777,7 @@ pub(super) fn read_job_file(place: &JobPlace, expected: Option<&str>) -> Sealed<
     let name = name_of(&place.file);
     let job = decode_job_file(&data).map_err(|error| error.with_path(given))?;
     if expected.is_some_and(|expected| job.view.batch_id != expected) {
-        return Err(SealedBatchError::job_file(
+        return Err(SealedBatchError::of_file(
             "job_file_changed",
             format!("{name} now holds another batch"),
             Some(given),

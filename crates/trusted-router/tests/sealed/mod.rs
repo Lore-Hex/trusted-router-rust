@@ -2,6 +2,7 @@
 //! module `batches`, which includes them, and stay out of the published archive.
 
 mod authority;
+mod create;
 mod custody;
 mod evidence;
 pub(super) mod files;
@@ -13,9 +14,11 @@ mod hpke;
 mod job;
 mod json;
 mod live;
+mod pool;
 mod reads;
 mod server;
 mod support;
+mod tool;
 mod trust;
 mod vectors;
 mod verifier;

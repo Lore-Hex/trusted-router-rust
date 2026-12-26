@@ -7,6 +7,7 @@
 //! gateway found not valid comes with the rule and the message that the gateway
 //! sealed to this client, and that message can quote from the request.
 
+use super::objects::DetailPlaintext;
 use std::borrow::Cow;
 use std::error::Error as StdError;
 use std::fmt;
@@ -177,8 +178,8 @@ struct Details {
     outcome: Option<SealedBatchOutcome>,
     path: Option<PathBuf>,
     status_code: Option<u16>,
-    param: Option<String>,
-    refusal_reason: Option<String>,
+    param: Option<&'static str>,
+    refusal_reason: Option<&'static str>,
     rule: Option<String>,
     detail_message: Option<String>,
     proof_of_acceptance: bool,
@@ -221,7 +222,7 @@ impl SealedBatchError {
     /// What the gateway's answer was about, when it named the `model`, the `pool`
     /// or one of the order's terms (`pool.on_deadline`, say).
     pub fn param(&self) -> Option<&str> {
-        self.details.param.as_deref()
+        self.details.param
     }
 
     /// The position, from 0, of the request or the answer concerned.
@@ -243,14 +244,20 @@ impl SealedBatchError {
 
     /// The reason that a signed refusal of the create gives.
     pub fn refusal_reason(&self) -> Option<&str> {
-        self.details.refusal_reason.as_deref()
+        self.details.refusal_reason
     }
 
     /// The file that the error is about: the job file, as the call named it, or for
-    /// a few errors the stored body beside it. After a create both stay where they
-    /// are.
+    /// a few errors the stored body beside it.
     pub fn path(&self) -> Option<&Path> {
         self.details.path.as_deref()
+    }
+
+    /// For a create that did not end accepted, its job file, as the call named it.
+    /// Keep it as long as the batch may exist.
+    pub fn job_file(&self) -> Option<&Path> {
+        self.path()
+            .filter(|_| self.kind == SealedBatchErrorKind::Create)
     }
 
     /// The HTTP status of the answer that ended the call.
@@ -329,8 +336,17 @@ impl SealedBatchError {
         error
     }
 
+    /// There was no sealing key to check.
+    pub(super) fn no_sealing_key(got: &str) -> Self {
+        let message = format!("the sealing key could not be fetched: {got}; nothing was sealed");
+        let reason = "sealing_key_unavailable";
+        let mut error = Self::new(SealedBatchErrorKind::SealingKey, reason, message);
+        error.details.step = Some(1);
+        error
+    }
+
     /// Something about the job file or the stored body.
-    pub(super) fn job_file(
+    pub(super) fn of_file(
         reason: impl Into<Cow<'static, str>>,
         message: impl Into<String>,
         path: Option<&Path>,
@@ -348,6 +364,57 @@ impl SealedBatchError {
         let mut error = Self::new(SealedBatchErrorKind::System, "system_error", message);
         error.details.source = Some(Box::new(source));
         error
+    }
+
+    /// A create that did not end accepted. The job file stays where it is.
+    pub(super) fn create(
+        outcome: SealedBatchOutcome,
+        reason: impl Into<Cow<'static, str>>,
+        message: impl Into<String>,
+        job_file: &Path,
+    ) -> Self {
+        let mut error = Self::new(SealedBatchErrorKind::Create, reason, message);
+        error.details.outcome = Some(outcome);
+        error.with_path(job_file)
+    }
+
+    /// A signed refusal that verified, by the reason that it gives.
+    pub(super) fn refused(
+        reason: &'static str,
+        message: impl Into<String>,
+        job_file: &Path,
+    ) -> Self {
+        let code = "sealing_key_expired";
+        let mut error = Self::create(SealedBatchOutcome::Refused, code, message, job_file);
+        error.details.refusal_reason = Some(reason);
+        error.with_answer(Some(409), None)
+    }
+
+    /// A request that is not valid, as the gateway said under its signature.
+    pub(super) fn rejected(detail: DetailPlaintext, job_file: &Path) -> Self {
+        let DetailPlaintext {
+            index,
+            rule,
+            message: said,
+        } = detail;
+        let message = format!("request {index} is not valid ({rule}): {said}");
+        let code = "sealed_request_rejected";
+        let mut error = Self::create(SealedBatchOutcome::Rejected, code, message, job_file);
+        error.details.rule = Some(rule);
+        error.details.detail_message = Some(said);
+        error.with_answer(Some(400), None).at_index(index)
+    }
+
+    /// The answer that ended a create, and what it names of the create.
+    pub(super) fn with_answer(mut self, status: Option<u16>, param: Option<&'static str>) -> Self {
+        self.details.status_code = status;
+        self.details.param = param;
+        self
+    }
+
+    pub(super) fn with_source(mut self, source: std::io::Error) -> Self {
+        self.details.source = Some(Box::new(source));
+        self
     }
 
     /// A batch that could not be read, or that has no results yet.

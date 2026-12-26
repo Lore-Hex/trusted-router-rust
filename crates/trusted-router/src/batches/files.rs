@@ -72,7 +72,7 @@ pub(super) fn body_name(job_file: &str) -> String {
 pub(super) fn whole_path(given: &Path) -> Sealed<PathBuf> {
     let unfit = |why: &str| {
         let message = format!("the path of a job file {why}");
-        SealedBatchError::job_file("job_file_invalid", message, Some(given))
+        SealedBatchError::of_file("job_file_invalid", message, Some(given))
     };
     if given.as_os_str().is_empty() {
         return Err(unfit("is empty"));
@@ -131,17 +131,17 @@ impl JobPlace {
 
 pub(super) fn missing_file(given: &Path) -> SealedBatchError {
     let message = format!("no job file at {}", name_of(given));
-    SealedBatchError::job_file("job_file_missing", message, Some(given))
+    SealedBatchError::of_file("job_file_missing", message, Some(given))
 }
 
 pub(super) fn unfit_file(given: &Path) -> SealedBatchError {
     let message = "the job file must be a readable regular file that stays in place";
-    SealedBatchError::job_file("job_file_invalid", message, Some(given))
+    SealedBatchError::of_file("job_file_invalid", message, Some(given))
 }
 
 fn exists_already(given: &Path) -> SealedBatchError {
     let message = format!("{} exists already; it is not replaced", name_of(given));
-    SealedBatchError::job_file("job_file_exists", message, Some(given))
+    SealedBatchError::of_file("job_file_exists", message, Some(given))
 }
 
 /// For an empty file at one of the two names. A create that ended early can leave
@@ -157,7 +157,7 @@ pub(super) fn empty_file(empty: &Path, place: &JobPlace) -> SealedBatchError {
          off, a disk that was full, a name used before), keep both files and look for a copy first.",
         name_of(empty)
     );
-    SealedBatchError::job_file("job_file_empty", message, Some(&place.given))
+    SealedBatchError::of_file("job_file_empty", message, Some(&place.given))
 }
 
 // --- what tells one file from another --------------------------------------------------
@@ -476,7 +476,7 @@ pub(super) fn remove_checked_file(file: &Path, checked: &FileInfo) -> Sealed<()>
             "the stored body changed during cleanup. The moved file is {}",
             name_of(&temporary)
         );
-        return Err(SealedBatchError::job_file(
+        return Err(SealedBatchError::of_file(
             "body_changed",
             message,
             Some(&temporary),

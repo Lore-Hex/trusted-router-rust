@@ -1,6 +1,7 @@
 //! Batches of requests, sealed on this machine by default.
 
 mod call;
+mod create;
 mod custody;
 mod document;
 mod error;
@@ -43,16 +44,19 @@ pub use recipient::{DecapsulateFuture, ExternalResultKey};
 pub use results::{SealedBatchSummary, SealedBatchUsage};
 
 use crate::{Client, Result};
-use call::Outside;
+use call::{aside, Outside};
+use create::{first_too_deep, Call, NewBatch};
 use error::Sealed;
 use files::{whole_path, JobPlace};
+use frame::{PoolAsSent, MAX_REQUESTS};
 use futures_core::Stream;
 use futures_util::future::ready;
 use futures_util::{stream, StreamExt as _};
 use live::Live;
 use read::Job;
+use serde_json::Value;
 use std::fmt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
@@ -61,8 +65,233 @@ use std::time::Duration;
 /// stream has ended.
 pub type SealedBatchResultStream = Pin<Box<dyn Stream<Item = Result<SealedBatchResult>> + Send>>;
 
+/// How long a create may go on sending, unless the caller says otherwise.
+const CREATE_TIMEOUT: Duration = Duration::from_secs(300);
 /// How long a read may go on asking, unless the caller says otherwise.
 const READ_TIMEOUT: Duration = Duration::from_secs(60);
+
+// --- what a create takes ------------------------------------------------------------------
+
+/// One request of a batch: your own name for it, and what the endpoint takes.
+///
+/// Its `Debug` form leaves out what the request says.
+#[derive(Clone, PartialEq, serde::Serialize)]
+pub struct BatchRequest {
+    /// Your own name for the request. It comes back with the answer.
+    pub custom_id: String,
+    /// The body of the request, as the endpoint takes it: a JSON object.
+    pub body: Value,
+}
+
+impl BatchRequest {
+    /// A request by its name and its body.
+    pub fn new(custom_id: impl Into<String>, body: Value) -> Self {
+        Self {
+            custom_id: custom_id.into(),
+            body,
+        }
+    }
+}
+
+impl fmt::Debug for BatchRequest {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("BatchRequest")
+            .finish_non_exhaustive()
+    }
+}
+
+/// The terms of an order in the Pool. They are sent as you give them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BatchPoolTerms(PoolAsSent);
+
+impl BatchPoolTerms {
+    /// An order at no more than `max_price`, a percentage of the list price (`"85%"`,
+    /// say), that is done within `finish_within` (`"4h"`, say).
+    pub fn new(max_price: impl Into<String>, finish_within: impl Into<String>) -> Self {
+        Self(PoolAsSent {
+            max_price: max_price.into(),
+            finish_within: finish_within.into(),
+            on_deadline: None,
+            min_privacy: None,
+        })
+    }
+
+    /// What becomes of requests that are not done in time: `"spot"`, which it means when
+    /// it is not given, or `"cancel"`, which a sealed order has to say.
+    pub fn on_deadline(mut self, on_deadline: impl Into<String>) -> Self {
+        self.0.on_deadline = Some(on_deadline.into());
+        self
+    }
+
+    /// The least privacy that a provider of the order has to keep. A sealed order takes
+    /// `"confidential"`, which it means when it is not given.
+    pub fn min_privacy(mut self, min_privacy: impl Into<String>) -> Self {
+        self.0.min_privacy = Some(min_privacy.into());
+        self
+    }
+}
+
+/// A batch to seal and send, for [`Batches::create`].
+///
+/// Its `Debug` form leaves out what the requests say.
+#[derive(Clone)]
+pub struct NewSealedBatch {
+    endpoint: String,
+    model: String,
+    requests: Vec<BatchRequest>,
+    job_file: PathBuf,
+    pool: Option<BatchPoolTerms>,
+    keep_custom_ids: bool,
+    replaces: Option<PathBuf>,
+    result_key: Option<Arc<dyn ExternalResultKey>>,
+    timeout: Duration,
+}
+
+impl NewSealedBatch {
+    /// What every batch needs: the endpoint (`"/v1/chat/completions"`, say), the model,
+    /// the requests, and a `job_file` that does not exist yet.
+    ///
+    /// The path has to end with the file's name. A relative one starts in the folder that
+    /// the process is in when the call begins to run.
+    ///
+    /// A batch takes at most 50,000 requests, and its sealed body 10 MiB.
+    pub fn new(
+        endpoint: impl Into<String>,
+        model: impl Into<String>,
+        requests: impl IntoIterator<Item = BatchRequest>,
+        job_file: impl Into<PathBuf>,
+    ) -> Self {
+        Self {
+            endpoint: endpoint.into(),
+            model: model.into(),
+            // One too many is enough to refuse them.
+            requests: requests.into_iter().take(MAX_REQUESTS + 1).collect(),
+            job_file: job_file.into(),
+            pool: None,
+            keep_custom_ids: true,
+            replaces: None,
+            result_key: None,
+            timeout: CREATE_TIMEOUT,
+        }
+    }
+
+    /// Makes the batch an order in the Pool, with a grade as its model.
+    /// [`Batches::create`] says which terms a sealed order takes.
+    pub fn pool(mut self, terms: BatchPoolTerms) -> Self {
+        self.pool = Some(terms);
+        self
+    }
+
+    /// Whether the job file keeps the list of the requests' `custom_id`s, which it does
+    /// unless you say `false`.
+    pub fn keep_custom_ids(mut self, keep: bool) -> Self {
+        self.keep_custom_ids = keep;
+        self
+    }
+
+    /// The job file of a batch whose requests these are, sealed again on your word: a
+    /// second batch may then run and be charged beside the first. It names only a job that
+    /// is not known to be accepted.
+    pub fn replaces(mut self, job_file: impl Into<PathBuf>) -> Self {
+        self.replaces = Some(job_file.into());
+        self
+    }
+
+    /// A result key that is kept elsewhere. Without one the library makes a new key for
+    /// the job, and the job file holds its private seed.
+    pub fn result_key(mut self, result_key: Arc<dyn ExternalResultKey>) -> Self {
+        self.result_key = Some(result_key);
+        self
+    }
+
+    /// The time, from the first send of the body, within which it may be sent again: 300
+    /// seconds unless you give one. The first send is always made, and one under way is not
+    /// cut short.
+    pub fn timeout(mut self, timeout: Duration) -> Self {
+        self.timeout = timeout;
+        self
+    }
+}
+
+impl fmt::Debug for NewSealedBatch {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("NewSealedBatch")
+            .field("endpoint", &self.endpoint)
+            .field("model", &self.model)
+            .field("requests", &self.requests.len())
+            .field("job_file", &self.job_file)
+            .field("pool", &self.pool)
+            .field("replaces", &self.replaces)
+            .finish_non_exhaustive()
+    }
+}
+
+/// A create whose outcome is not known, for [`Batches::create`] to send again: its job
+/// file alone names it.
+#[derive(Clone)]
+pub struct StoredSealedBatch {
+    job_file: PathBuf,
+    result_key: Option<Arc<dyn ExternalResultKey>>,
+    timeout: Duration,
+}
+
+impl StoredSealedBatch {
+    /// The batch of this job file.
+    pub fn new(job_file: impl Into<PathBuf>) -> Self {
+        Self {
+            job_file: job_file.into(),
+            result_key: None,
+            timeout: CREATE_TIMEOUT,
+        }
+    }
+
+    /// The job's result key, for a job whose key is kept elsewhere.
+    pub fn result_key(mut self, result_key: Arc<dyn ExternalResultKey>) -> Self {
+        self.result_key = Some(result_key);
+        self
+    }
+
+    /// As [`NewSealedBatch::timeout`].
+    pub fn timeout(mut self, timeout: Duration) -> Self {
+        self.timeout = timeout;
+        self
+    }
+}
+
+impl fmt::Debug for StoredSealedBatch {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("StoredSealedBatch")
+            .field("job_file", &self.job_file)
+            .finish_non_exhaustive()
+    }
+}
+
+/// What [`Batches::create`] takes: a [`NewSealedBatch`] or a [`StoredSealedBatch`].
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub enum SealedBatchCreate {
+    /// Seal these requests and send them.
+    New(Box<NewSealedBatch>),
+    /// Send the stored body of a job again.
+    Stored(StoredSealedBatch),
+}
+
+impl From<NewSealedBatch> for SealedBatchCreate {
+    fn from(batch: NewSealedBatch) -> Self {
+        Self::New(Box::new(batch))
+    }
+}
+
+impl From<StoredSealedBatch> for SealedBatchCreate {
+    fn from(batch: StoredSealedBatch) -> Self {
+        Self::Stored(batch)
+    }
+}
+
+// --- the calls ----------------------------------------------------------------------------
 
 /// Batches of requests: sealed ones, and unsealed ones on request.
 /// [`Client::batches`] gives it.
@@ -104,12 +333,107 @@ impl Client {
 }
 
 impl Batches {
+    /// Makes a sealed batch, or sends a stored one again.
+    ///
+    /// **A [`NewSealedBatch`]** needs a job file that does not exist yet. The library gets
+    /// the sealing key and checks it, seals, writes the job file and the sealed body beside
+    /// it (its name with `.body`), sends the create, checks the signed receipt, marks the
+    /// job file accepted and removes the stored body. If a check of the key fails (the kind
+    /// [`SealedBatchErrorKind::SealingKey`]), nothing is sealed, no batch is sent, and no
+    /// file is left.
+    ///
+    /// A create whose outcome is not known is sent again, the same bytes, while its
+    /// `timeout` allows. After that the error's outcome is
+    /// [`SealedBatchOutcome::Uncertain`]: the batch may exist, and both files stay.
+    ///
+    /// **A [`StoredSealedBatch`]** sends the stored body of such a create again, with no new
+    /// look at the sealing key. A job that is accepted already is given as it is.
+    ///
+    /// **[`NewSealedBatch::pool`]** makes the batch an order in the Pool, with a grade as
+    /// its model (`professional`, say). For now a sealed order takes a `finish_within` from
+    /// 60 seconds to three days, and not `"instant"`. Its `on_deadline` has to be given, as
+    /// `"cancel"`: left out, it means `"spot"`, which a sealed order cannot have. Its
+    /// `min_privacy` is `"confidential"`, or left out. The terms are sent as you give them.
+    /// Those without a valid form end the call with [`SealedBatchErrorKind::Format`] before
+    /// anything is sealed or sent. A term that the gateway does not take ends it with
+    /// [`SealedBatchErrorKind::Create`], and [`SealedBatchError::param`] names it. The
+    /// create does not check the credit for the order. If the gateway records a refusal for
+    /// too little credit, the job ends as `failed`. If it first records that the time to
+    /// place the order is over (one hour from the create, or `finish_within` if that is
+    /// shorter), the job ends as `expired`. Neither costs anything.
+    ///
+    /// **Dropping the call** ends it, and nothing more is sent for it. Before the job file is
+    /// written that leaves no file. After it both files stay: if the create had gone out, the
+    /// batch may exist, and a create from the job file goes on with it.
+    ///
+    /// The batch belongs to the client's API key: a client with another one cannot read it.
+    pub async fn create(&self, batch: impl Into<SealedBatchCreate>) -> Result<SealedBatchJob> {
+        let (call, id) = match batch.into() {
+            SealedBatchCreate::New(batch) => self.create_new(*batch).await?,
+            SealedBatchCreate::Stored(batch) => {
+                self.outside.usable()?;
+                let call = Call {
+                    outside: Arc::clone(&self.outside),
+                    place: old_place(batch.job_file).await?,
+                    result_key: batch.result_key,
+                    timeout: batch.timeout,
+                };
+                let id = call.resend().await?;
+                (call, id)
+            }
+        };
+        let job = Job::open(call.outside, call.place, Some(id), call.result_key).await?;
+        Ok(SealedBatchJob::of(job))
+    }
+
+    async fn create_new(&self, batch: NewSealedBatch) -> Result<(Call, String)> {
+        let NewSealedBatch {
+            endpoint,
+            model,
+            mut requests,
+            job_file: given,
+            pool,
+            keep_custom_ids,
+            replaces,
+            result_key,
+            timeout,
+        } = batch;
+        // A relative path starts in the folder that the process is in now.
+        let new = (whole_path(&given), given);
+        let old = replaces.map(|old| (whole_path(&old), old));
+        let looked_at = aside(move || {
+            // This comes before any error, so that no request is dropped that nests too deep.
+            let too_deep = first_too_deep(&mut requests);
+            Ok((requests, too_deep, places_of(new, old)))
+        });
+        let (requests, too_deep, places) = looked_at.await?;
+        self.outside.usable()?;
+        let (place, replaces) = places?;
+        let call = Call {
+            outside: Arc::clone(&self.outside),
+            place,
+            result_key,
+            timeout,
+        };
+        let batch = NewBatch {
+            endpoint,
+            model,
+            requests,
+            too_deep,
+            pool: pool.map(|BatchPoolTerms(terms)| terms),
+            keep_custom_ids,
+            replaces,
+        };
+        let id = call.create(batch).await?;
+        Ok((call, id))
+    }
+
     /// Opens a job file, which is checked to hold together. No network.
     ///
     /// A relative path starts in the folder that the process is in when the call
     /// begins to run.
     pub async fn open(&self, job_file: impl AsRef<Path>) -> Result<SealedBatchJob> {
-        Ok(self.opened(job_file.as_ref(), None).await?)
+        Ok(self.opened(job_file.as_ref().to_owned(), None).await?)
     }
 
     /// [`Batches::open`] for a job whose result key is kept elsewhere.
@@ -118,20 +442,41 @@ impl Batches {
         job_file: impl AsRef<Path>,
         result_key: Arc<dyn ExternalResultKey>,
     ) -> Result<SealedBatchJob> {
-        Ok(self.opened(job_file.as_ref(), Some(result_key)).await?)
+        let job_file = job_file.as_ref().to_owned();
+        Ok(self.opened(job_file, Some(result_key)).await?)
     }
 
     async fn opened(
         &self,
-        given: &Path,
+        given: PathBuf,
         result_key: Option<Arc<dyn ExternalResultKey>>,
     ) -> Sealed<SealedBatchJob> {
-        let whole = whole_path(given)?;
-        let given = given.to_owned();
-        let place = call::aside(move || JobPlace::of_job(&given, &whole)).await?;
+        let place = old_place(given).await?;
         let job = Job::open(Arc::clone(&self.outside), place, None, result_key).await?;
         Ok(SealedBatchJob::of(job))
     }
+}
+
+/// A path of a job file, whole and as the caller gave it.
+type Named = (Sealed<PathBuf>, PathBuf);
+
+/// Where a new job goes, and where the one is that it replaces.
+fn places_of(new: Named, old: Option<Named>) -> Sealed<(JobPlace, Option<JobPlace>)> {
+    let (whole, given) = new;
+    let whole = whole?;
+    let old = match old {
+        Some((whole, given)) => Some((whole?, given)),
+        None => None,
+    };
+    let place = JobPlace::of_new(&given, &whole)?;
+    let old = old.map(|(whole, given)| JobPlace::of_job(&given, &whole));
+    Ok((place, old.transpose()?))
+}
+
+/// Where the job file is that the caller named, tied to its folder.
+async fn old_place(given: PathBuf) -> Sealed<JobPlace> {
+    let whole = whole_path(&given)?;
+    aside(move || JobPlace::of_job(&given, &whole)).await
 }
 
 /// A sealed batch, by its job file.

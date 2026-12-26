@@ -1,11 +1,18 @@
 //! The requests of sealed batches as they go out, over connections of this machine.
 
+use super::gateway::{Known, Sealing, World};
 use super::hosts::AUTHORITY;
+use super::reads::refused;
 use super::server::{http, Play, Sent, Server};
 use crate::batches::call::{Outside, Reply, Request};
+use crate::batches::error::SealedBatchErrorKind;
 use crate::batches::live::Live;
+use crate::batches::{trust, BatchRequest, NewSealedBatch, StoredSealedBatch};
 use crate::{Client, ClientBuilder, ErrorKind};
 use bytes::Bytes;
+use futures_util::TryStreamExt as _;
+use serde_json::json;
+use std::fs;
 use std::process::Command;
 use std::time::Duration;
 
@@ -302,27 +309,28 @@ async fn settings_that_no_request_can_be_made_with_are_named_before_anything_is_
 
 /// The environment is the whole process's, so another process has the proxy in it.
 #[test]
-fn the_sealing_key_is_fetched_without_a_proxy_of_the_environment() {
+fn the_sealing_key_and_what_vouches_for_it_are_fetched_without_a_proxy_of_the_environment() {
     const URL: &str = "SEALED_BATCHES_TEST_URL";
     if let Ok(base) = std::env::var(URL) {
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
             .unwrap();
+        let list = format!("{base}/list.json");
+        let connections = trust::connections().unwrap().build().unwrap();
         let live = live(Client::builder().api_key(KEY).api_base_url(base));
-        assert_eq!(
-            runtime
-                .block_on(live.ask(&Request::SealingKey))
-                .unwrap()
-                .status,
-            200
-        );
-        assert_eq!(runtime.block_on(live.ask(&read())).unwrap().status, 200);
+        let status = |request| runtime.block_on(live.ask(&request)).unwrap().status;
+        assert_eq!(status(Request::SealingKey), 200);
+        let fetched = runtime.block_on(trust::fetch(&connections, &list, 100));
+        assert_eq!(fetched.unwrap(), b"{}");
+        assert_eq!(status(read()), 200);
         return;
     }
     let answer = || Play::Say(http(200, "", b"{}"));
-    let (server, proxy) = (Server::new(vec![answer()]), Server::new(vec![answer()]));
-    let name = "the_sealing_key_is_fetched_without_a_proxy_of_the_environment";
+    let server = Server::new(vec![answer(), answer()]);
+    let proxy = Server::new(vec![answer()]);
+    let name =
+        "the_sealing_key_and_what_vouches_for_it_are_fetched_without_a_proxy_of_the_environment";
     let output = Command::new(std::env::current_exe().unwrap())
         .args([&format!("batches::tests::live::{name}"), "--exact"])
         .env(URL, server.url("/v1"))
@@ -341,7 +349,8 @@ fn the_sealing_key_is_fetched_without_a_proxy_of_the_environment() {
         let sent = server.sent();
         sent.iter().map(|sent| sent.line().to_owned()).collect()
     };
-    assert_eq!(lines(&server), ["GET /sealing-key HTTP/1.1"]);
+    let expected = ["GET /sealing-key HTTP/1.1", "GET /v1/list.json HTTP/1.1"];
+    assert_eq!(lines(&server), expected);
     // Which shows that the environment had one.
     let through = format!(
         "GET {} HTTP/1.1",
@@ -349,6 +358,87 @@ fn the_sealing_key_is_fetched_without_a_proxy_of_the_environment() {
     );
     assert_eq!(lines(&proxy), [through]);
 }
+
+// --- a client's own calls ------------------------------------------------------------------
+
+#[tokio::test]
+async fn a_stored_batch_goes_from_a_client_to_the_gateway_and_is_followed() {
+    let world = World::new();
+    let sealing = Sealing {
+        known: Known::Sealed,
+        ..Sealing::default()
+    };
+    let batch = world.sealed(&world.file(), sealing);
+    let body = fs::read(world.body()).unwrap();
+    batch.ends(true);
+    let answers = [
+        http(202, "", batch.taken().to_string().as_bytes()),
+        http(200, "", batch.running().to_string().as_bytes()),
+        http(200, "", batch.finished().to_string().as_bytes()),
+    ];
+    let server = Server::new(answers.map(Play::Say).into());
+    let batches = client(&server).build().unwrap().batches();
+    let stored = StoredSealedBatch::new(world.file());
+    let job = batches.create(stored).await.unwrap();
+    assert_eq!(job.id(), batch.id());
+    assert_eq!(world.folder.names(), ["orders.sealed.json"]);
+    let status = job.refresh().await.unwrap();
+    assert!(status.receipt_verified && !status.ended);
+    let results: Vec<_> = job.results().try_collect().await.unwrap();
+    assert_eq!(results.len(), 3);
+    let sent = server.sent();
+    let read = format!("GET /api/beta/batches/{} HTTP/1.1", batch.id());
+    let lines: Vec<_> = sent.iter().map(Sent::line).collect();
+    assert_eq!(lines, ["POST /api/beta/batches HTTP/1.1", &read, &read]);
+    assert_eq!(sent[0].body, body);
+}
+
+/// This build has no package that verifies a Sigstore bundle.
+#[tokio::test]
+async fn a_new_batch_is_refused_before_anything_is_fetched_or_written() {
+    let (world, server) = (World::new(), Server::new(Vec::new()));
+    let request = BatchRequest::new("a", json!({}));
+    let batch = NewSealedBatch::new(
+        "/v1/chat/completions",
+        "unit/model",
+        [request],
+        world.file(),
+    );
+    let batches = client(&server).build().unwrap().batches();
+    let error = refused(batches.create(batch).await);
+    let found = (error.kind(), error.reason(), error.step());
+    let kind = SealedBatchErrorKind::SealingKey;
+    assert_eq!(found, (kind, "sigstore_missing", Some(4)));
+    assert!(error.to_string().contains("`sealed-batches`"), "{error}");
+    assert!(server.sent().is_empty() && world.folder.names().is_empty());
+}
+
+#[tokio::test]
+async fn no_file_is_read_or_written_for_a_client_that_can_make_no_request() {
+    let (world, server) = (World::new(), Server::new(Vec::new()));
+    let batches = client(&server)
+        .api_key("unit\nkey")
+        .build()
+        .unwrap()
+        .batches();
+    let request = BatchRequest::new("a", json!({}));
+    let batch = NewSealedBatch::new(
+        "/v1/chat/completions",
+        "unit/model",
+        [request],
+        world.file(),
+    );
+    let stored = StoredSealedBatch::new(world.file());
+    for error in [
+        batches.create(batch).await.unwrap_err(),
+        batches.create(stored).await.unwrap_err(),
+    ] {
+        assert_eq!(error.kind(), ErrorKind::InvalidConfiguration, "{error}");
+    }
+    assert!(server.sent().is_empty() && world.folder.names().is_empty());
+}
+
+// --- the time ---------------------------------------------------------------------------------
 
 #[test]
 fn the_time_of_a_call_only_goes_forward_and_the_clock_is_the_systems() {

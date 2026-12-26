@@ -1,25 +1,28 @@
-//! A stand-in gateway, without a network. It signs receipts, refusals, details of
-//! requests that are not valid, answers and summaries with its epoch's key, as the
-//! enclave does. A test gives it the answers to come, one at a time, to play an
-//! instance that signs with another key, a lost answer, and so on. Its time is its
-//! own: a pause moves it at once, and is noted.
+//! A stand-in gateway, without a network. It opens a sealed create with its epoch's
+//! private half and signs receipts, refusals, details of requests that are not valid,
+//! answers and summaries with its epoch's key, as the enclave does. A test gives it
+//! the answers to come, one at a time, to play an instance that signs with another
+//! key, a lost answer, and so on. Its time is its own: a pause moves it at once, and
+//! is noted.
 
 use super::files::{place, Folder};
 use super::holder::{bytes_of, random, signed, Holder, NOW};
 use super::hosts::Hosts;
 use super::support::{to_b64, KeyStore};
+use super::vectors::open_create;
 use crate::batches::call::{Answer, Outside, Reply, Request, Waiting};
 use crate::batches::files::name_of;
 use crate::batches::frame::{
-    answer_info, answer_message, hex, item_aad, owner_of, receipt_message, summary_message,
-    CreateFrame, Header, Place, PoolAsSent, Suite,
+    answer_info, answer_message, create_error_info, create_error_message, hex, item_aad, owner_of,
+    receipt_message, refusal_message, summary_message, CreateFrame, Header, Place, PoolAsSent,
+    Suite,
 };
 use crate::batches::hpke::{Private, PrivateHalf, Sender};
 use crate::batches::job::{
     job_file_bytes, write_new_job_file, HeldKey, JobFile, KeyEvidence, Replaces, Stage,
 };
 use crate::batches::json::{parse, LoneSurrogate};
-use crate::batches::objects::summary_from_read;
+use crate::batches::objects::{parse_sealed_create, summary_from_read};
 use crate::batches::results::BatchView;
 use crate::batches::trust::Checker;
 use crate::batches::Batches;
@@ -27,12 +30,13 @@ use bytes::Bytes;
 use ed25519_dalek::SigningKey;
 use futures_util::future::{pending, ready};
 use serde_json::{json, Value};
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
+use tokio::sync::Semaphore;
 
 pub(super) const CALLER: &str = "unit-caller";
 pub(super) const ENDPOINT: &str = "/v1/chat/completions";
@@ -112,6 +116,51 @@ impl Batch {
             object[name] = value.clone();
         }
         object
+    }
+
+    /// The reply to its create.
+    pub(super) fn taken(&self) -> Value {
+        self.object(json!({ "status": "validating", "seal": self.seal_by(&self.by) }))
+    }
+
+    /// A 409 with a refusal, signed by this key and then changed.
+    pub(super) fn refused_by(
+        &self,
+        by: &SigningKey,
+        reason: &str,
+        edit: impl FnOnce(&mut Value),
+    ) -> Reply {
+        let message = refusal_message(self.id(), &self.view.header_hash, reason);
+        let mut refusal = json!({
+            "batch_id": self.id(), "epoch": self.view.epoch, "reason": reason,
+            "sig": signed(by, &message),
+        });
+        edit(&mut refusal);
+        refuse_with(409, "sealing_key_expired", json!({ "refusal": refusal }))
+    }
+
+    /// A 409 with the refusal of an instance whose time to seal is over.
+    pub(super) fn refused(&self) -> Reply {
+        self.refused_by(&self.by, "seal_window_closed", |_| ())
+    }
+
+    /// A 400 that says what is wrong with a request, sealed to the job's result key
+    /// and signed by this key.
+    pub(super) fn rejected_by(&self, by: &SigningKey, plaintext: &str) -> Reply {
+        let (id, hash) = (self.id(), &self.view.header_hash);
+        let to = &self.view.header.result_public;
+        let mut sender = Sender::begin(to, &create_error_info(id, hash)).unwrap();
+        let ciphertext = sender.seal(&[], plaintext.as_bytes()).unwrap();
+        let message = create_error_message(id, hash, sender.enc(), &ciphertext);
+        let detail = json!({
+            "enc": to_b64(sender.enc()), "ciphertext": to_b64(ciphertext),
+            "sig": signed(by, &message),
+        });
+        refuse_with(400, "sealed_request_rejected", json!({ "detail": detail }))
+    }
+
+    pub(super) fn rejected(&self, plaintext: &str) -> Reply {
+        self.rejected_by(&self.by, plaintext)
     }
 
     pub(super) fn running(&self) -> Value {
@@ -228,11 +277,28 @@ pub(super) fn after(seconds: u64, reply: Reply) -> Reply {
 }
 
 pub(super) fn refuse(status: u16, code: &str) -> Reply {
-    let error = json!({
+    refuse_with(status, code, json!({}))
+}
+
+/// The error with these members in it.
+pub(super) fn refuse_with(status: u16, code: &str, more: Value) -> Reply {
+    let mut error = json!({
         "message": code, "type": "invalid_request_error", "param": null, "code": code,
         "source": "router",
     });
+    for (name, value) in more.as_object().unwrap() {
+        error[name] = value.clone();
+    }
     reply(status, json!({ "error": error }).to_string())
+}
+
+/// The answer, byte for byte, of a gateway that does not know the `seal` block.
+pub(super) fn unknown_seal() -> Reply {
+    let error = concat!(
+        r#"{"error":{"code":"bad_request","message":"unknown field \"seal\"","param":"seal","#,
+        r#""source":"router","type":"invalid_request_error"}}"#
+    );
+    reply(400, error)
 }
 
 pub(super) fn lost() -> Reply {
@@ -255,14 +321,41 @@ pub(super) enum Asked {
     },
 }
 
+impl Asked {
+    /// The bytes of a create.
+    pub(super) fn body(&self) -> &Bytes {
+        match self {
+            Self::Create { body, .. } => body,
+            other => panic!("no create: {other:?}"),
+        }
+    }
+
+    /// What it is, without its content.
+    pub(super) fn kind(&self) -> &'static str {
+        match self {
+            Self::SealingKey => "key",
+            Self::Create { .. } => "create",
+            Self::Read { .. } => "read",
+        }
+    }
+}
+
 type Next = Box<dyn FnOnce(&mut Gateway, &Asked) -> Reply + Send>;
+type OnChecker = Box<dyn FnOnce(&Arc<Checker>) + Send>;
 
 pub(super) struct Gateway {
     /// The last one is the one that it publishes. It opens for all of them.
     pub(super) epochs: Vec<Arc<Holder>>,
     pub(super) batches: Vec<Arc<Batch>>,
     pub(super) asked: Vec<Asked>,
+    key_answers: VecDeque<Next>,
+    create_answers: VecDeque<Next>,
     read_answers: VecDeque<Next>,
+    /// How often a call took the checker, and what happens before it gets it for the
+    /// n-th time, from 1. A create takes it to ask whether it can check at all, and
+    /// in each round for the check and for the final decision.
+    checkers: usize,
+    on_checker: BTreeMap<usize, OnChecker>,
     pub(super) unix: u64,
     pub(super) now: Duration,
     pub(super) pauses: Vec<Duration>,
@@ -270,6 +363,8 @@ pub(super) struct Gateway {
     pub(super) late: Duration,
     /// From now on no request gets an answer, and no pause ends.
     pub(super) silent: bool,
+    /// The next create gets its answer once this has a permit, and it is made then.
+    held: Option<Arc<Semaphore>>,
 }
 
 impl Gateway {
@@ -278,17 +373,96 @@ impl Gateway {
             epochs: vec![Arc::new(Holder::new())],
             batches: Vec::new(),
             asked: Vec::new(),
+            key_answers: VecDeque::new(),
+            create_answers: VecDeque::new(),
             read_answers: VecDeque::new(),
+            checkers: 0,
+            on_checker: BTreeMap::new(),
             unix: NOW,
             now: Duration::ZERO,
             pauses: Vec::new(),
             late: Duration::ZERO,
             silent: false,
+            held: None,
         }
     }
 
     pub(super) fn epoch(&self) -> Arc<Holder> {
         Arc::clone(self.epochs.last().unwrap())
+    }
+
+    /// A new epoch, whose key is answered from now on. It opens for the earlier ones
+    /// too.
+    pub(super) fn renew(&mut self) {
+        self.epochs.push(Arc::new(Holder::new()));
+    }
+
+    /// The next fetch of the sealing key is answered so.
+    pub(super) fn keys(&mut self, next: impl FnOnce(&mut Self) -> Reply + Send + 'static) {
+        self.key_answers
+            .push_back(Box::new(|gateway, _| next(gateway)));
+    }
+
+    /// The next create is answered so, and not stored unless this does it.
+    pub(super) fn creates(&mut self, next: impl FnOnce(&mut Self) -> Reply + Send + 'static) {
+        self.create_answers
+            .push_back(Box::new(|gateway, _| next(gateway)));
+    }
+
+    /// The next create waits for its answer until this has a permit. What other calls send
+    /// meanwhile is answered before it.
+    pub(super) fn holds(&mut self) -> Arc<Semaphore> {
+        let until = Arc::new(Semaphore::new(0));
+        self.held = Some(Arc::clone(&until));
+        until
+    }
+
+    /// The next create is stored, and answered so.
+    pub(super) fn stores(&mut self, next: impl FnOnce(&Batch) -> Reply + Send + 'static) {
+        self.creates(|gateway| next(&gateway.opened()));
+    }
+
+    /// Before a call gets the checker for the n-th time, this happens.
+    pub(super) fn at_checker(
+        &mut self,
+        time: usize,
+        action: impl FnOnce(&Arc<Checker>) + Send + 'static,
+    ) {
+        self.on_checker.insert(time, Box::new(action));
+    }
+
+    /// Opens and stores the create that has just come, as the enclave does. The same bytes
+    /// twice are one batch.
+    pub(super) fn opened(&mut self) -> Arc<Batch> {
+        let Some(Asked::Create { body, key }) = self.asked.last() else {
+            panic!("no create")
+        };
+        let named = parse_sealed_create(body).unwrap().seal.key_id;
+        let epoch = self.epochs.iter().find(|epoch| epoch.key_id() == named);
+        let epoch = Arc::clone(epoch.expect("a key of this gateway"));
+        let opened = open_create(body, &owner_of(key).unwrap(), &epoch.recipient);
+        let signing = epoch.signing.verifying_key().to_bytes();
+        let view = BatchView::new(opened.header, opened.enc, epoch.epoch_id.clone(), signing);
+        let view = view.unwrap();
+        if let Some(own) = self.batches.iter().find(|batch| batch.view == view) {
+            return Arc::clone(own);
+        }
+        let requests = opened.requests.into_iter();
+        let requests = requests.map(|request| request.expect("it opens").into_bytes());
+        let batch = Arc::new(Batch::new(view, &epoch.signing, requests.collect()));
+        self.batches.push(Arc::clone(&batch));
+        batch
+    }
+
+    /// What was asked, in order.
+    pub(super) fn kinds(&self) -> Vec<&'static str> {
+        self.asked.iter().map(Asked::kind).collect()
+    }
+
+    /// The bytes of each create that came.
+    pub(super) fn bodies(&self) -> Vec<Bytes> {
+        let creates = self.asked.iter().filter(|asked| asked.kind() == "create");
+        creates.map(|asked| asked.body().clone()).collect()
     }
 
     /// The next read is answered so.
@@ -312,7 +486,14 @@ impl Gateway {
             return refuse(418, "unit");
         }
         match asked {
-            Asked::SealingKey | Asked::Create { .. } => refuse(404, "unknown_route"),
+            Asked::SealingKey => match self.key_answers.pop_front() {
+                Some(next) => next(self, asked),
+                None => reply(200, self.epoch().answer()),
+            },
+            Asked::Create { .. } => match self.create_answers.pop_front() {
+                Some(next) => next(self, asked),
+                None => reply(202, self.opened().taken().to_string()),
+            },
             Asked::Read {
                 batch_id,
                 header,
@@ -378,6 +559,14 @@ impl Outside for Client {
         if gateway.silent {
             return Box::pin(pending());
         }
+        if asked.kind() == "create" {
+            if let Some(until) = gateway.held.take() {
+                return Box::pin(async move {
+                    until.acquire().await.unwrap().forget();
+                    self.gateway.lock().unwrap().answers(&asked)
+                });
+            }
+        }
         Box::pin(ready(gateway.answers(&asked)))
     }
 
@@ -405,6 +594,15 @@ impl Outside for Client {
     }
 
     fn checker(&self) -> Arc<Checker> {
+        let action = {
+            let mut gateway = self.gateway.lock().unwrap();
+            gateway.checkers += 1;
+            let time = gateway.checkers;
+            gateway.on_checker.remove(&time)
+        };
+        if let Some(action) = action {
+            action(&self.checker);
+        }
         Arc::clone(&self.checker)
     }
 }
@@ -460,6 +658,18 @@ impl World {
 
     pub(super) fn gateway(&self) -> MutexGuard<'_, Gateway> {
         self.gateway.lock().unwrap()
+    }
+
+    /// The gateway for what happens during the file work, which is not in this place.
+    pub(super) fn shared_gateway(&self) -> Arc<Mutex<Gateway>> {
+        Arc::clone(&self.gateway)
+    }
+
+    /// The one batch that the gateway has.
+    pub(super) fn only_batch(&self) -> Arc<Batch> {
+        let batches = self.gateway().batches.clone();
+        assert_eq!(batches.len(), 1);
+        Arc::clone(&batches[0])
     }
 
     pub(super) fn client(&self) -> Batches {

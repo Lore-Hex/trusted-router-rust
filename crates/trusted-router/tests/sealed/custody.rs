@@ -487,37 +487,48 @@ fn what_a_package_says_is_compared_here_too() {
     }
 }
 
-#[test]
-fn every_case_of_the_shared_key_checks() {
-    const FILE: &str = "sealing-document.json";
-    let seen = Seen::default();
-    let file = vectors(FILE);
+const KEY_CHECKS: &str = "sealing-document.json";
+
+/// The check of the shared evidence at its own time, with what this case has in place of
+/// the valid parts.
+fn check_shared(file: &Value, case: &Value) -> Sealed<CheckedKey> {
+    let part = |name: &str| {
+        let given = case.get(name).unwrap_or(&file["valid"][name]);
+        text(given).as_bytes().to_vec()
+    };
     let root: Value = serde_json::from_str(text(&file["trusted_root_json"])).unwrap();
     let root = Root::updated(Arc::new(Verifier::of(&root)), None);
     let now = number(&file["now"]);
     let key_set = parse(text(&file["jwks_json"]), LoneSurrogate::Refuse).unwrap();
-    for case in seen.cases(FILE, "cases") {
-        let part = |name: &str| {
-            let given = case.get(name).unwrap_or(&file["valid"][name]);
-            text(given).as_bytes().to_vec()
-        };
-        let pair = Pair {
-            list: part("custody_list_json"),
-            bundle: part("custody_bundle_json"),
-        };
-        let check = || -> Sealed<CheckedKey> {
-            let from = authenticated(&part("answer_json"), &key_set, now)?;
-            let chosen = choose(&root, [Some(pair.clone())], &from.document, now)?;
-            checked_key(from, chosen, now)
-        };
+    let from = authenticated(&part("answer_json"), &key_set, now)?;
+    let pair = Pair {
+        list: part("custody_list_json"),
+        bundle: part("custody_bundle_json"),
+    };
+    let chosen = choose(&root, [Some(pair)], &from.document, now)?;
+    checked_key(from, chosen, now)
+}
+
+/// The key of the shared evidence, as its check gives it.
+pub(super) fn shared_key() -> CheckedKey {
+    check_shared(&vectors(KEY_CHECKS), &json!({})).unwrap()
+}
+
+#[test]
+fn every_case_of_the_shared_key_checks() {
+    let seen = Seen::default();
+    let file = vectors(KEY_CHECKS);
+    for case in seen.cases(KEY_CHECKS, "cases") {
         let (name, expect) = (text(&case["variant"]), &case["expect"]);
+        let check = || check_shared(&file, &case);
         if expect["accepted"] == true {
             let key = check().unwrap_or_else(|error| panic!("{name}: {error}"));
             assert_eq!(expect["epoch_id"], key.epoch.epoch_id, "{name}");
             assert_eq!(expect["list_issued_at"], key.freshness.list.issued_at);
             let digest = text(&expect["image_digest"]).to_owned();
             assert!(key.freshness.list.image_digests.contains(&digest));
-            let bundle: Value = serde_json::from_slice(&pair.bundle).unwrap();
+            let given = &key.evidence.custody_bundle;
+            let bundle: Value = serde_json::from_slice(given).unwrap();
             let entry = &bundle["verificationMaterial"]["tlogEntries"][0];
             assert_eq!(
                 entry["integratedTime"],
@@ -537,7 +548,7 @@ fn every_case_of_the_shared_key_checks() {
         let step = u8::try_from(number(&expect["check"])).unwrap();
         refused(name, step, reason, check());
     }
-    seen.is_whole(FILE);
+    seen.is_whole(KEY_CHECKS);
 }
 
 // --- the digest beside the signature ------------------------------------------------------

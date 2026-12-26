@@ -100,8 +100,12 @@ pub(super) async fn aside<T: Send + 'static>(
     let Ok(runtime) = tokio::runtime::Handle::try_current() else {
         return work();
     };
-    runtime.spawn_blocking(work).await.unwrap_or_else(|_| {
-        let source = io::Error::other("the runtime is shutting down");
+    runtime.spawn_blocking(work).await.unwrap_or_else(|error| {
+        let source = io::Error::other(if error.is_panic() {
+            "it ended in a panic" // of the caller's own result key, say
+        } else {
+            "the runtime is shutting down"
+        });
         Err(SealedBatchError::system(
             "work on a blocking thread",
             source,

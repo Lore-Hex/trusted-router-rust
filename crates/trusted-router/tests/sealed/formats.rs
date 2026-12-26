@@ -958,7 +958,7 @@ fn only_answers_that_can_carry_evidence_are_read_for_it() {
         "without a code",
     );
     let unsigned = read(400, r#"{"error":{"code":"unknown_field"}}"#);
-    assert!(matches!(unsigned, Ok(CreateReply::Unsigned(code)) if code == "unknown_field"));
+    assert!(matches!(unsigned, Ok(CreateReply::Unsigned)));
 }
 
 // --- a key that is kept elsewhere ------------------------------------------------------------------------

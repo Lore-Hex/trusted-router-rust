@@ -146,7 +146,7 @@ pub(super) enum CreateReply {
     /// The gateway found a request not valid.
     Detail(SignedDetail),
     /// A `400` of another code. Nothing signs it.
-    Unsigned(String),
+    Unsigned,
 }
 
 pub(super) fn verify_create_reply(
@@ -174,7 +174,7 @@ pub(super) fn verify_create_reply(
                 Some("sealed_request_rejected") => {
                     verify_detail(view, detail_from_answer(raw)?).map(CreateReply::Detail)
                 }
-                Some(code) => Ok(CreateReply::Unsigned(code.to_owned())),
+                Some(_) => Ok(CreateReply::Unsigned),
             }
         }
         _ => Err(invalid_value("not a reply that carries evidence")),

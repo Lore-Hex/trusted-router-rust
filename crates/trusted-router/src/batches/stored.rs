@@ -27,7 +27,7 @@ pub(super) fn owned_body(
         FileRead::Missing => return Ok(None),
         FileRead::TooLarge | FileRead::Unfit => {
             let message = "the stored body cannot be read";
-            return Err(SealedBatchError::job_file(
+            return Err(SealedBatchError::of_file(
                 "body_invalid",
                 message,
                 Some(file),
@@ -39,7 +39,7 @@ pub(super) fn owned_body(
         None => check_stored_body(&body, view, file)?,
         Some(digest) if sha256(&body) != digest => {
             let message = "the stored body differs from the bytes just sealed";
-            return Err(SealedBatchError::job_file(
+            return Err(SealedBatchError::of_file(
                 "body_mismatch",
                 message,
                 Some(file),
@@ -73,11 +73,11 @@ fn check_stored_body(body: &[u8], view: &BatchView, file: &Path) -> Sealed<()> {
     let (header, enc) = sealed_for().map_err(|error| {
         let reason = error.reason();
         let message = format!("the stored body is not a sealed create ({reason}); it is not sent");
-        SealedBatchError::job_file("body_invalid", message, Some(file))
+        SealedBatchError::of_file("body_invalid", message, Some(file))
     })?;
     if header != view.raw_header || enc != view.enc {
         let message = "the stored body is another batch's create; it is not sent";
-        return Err(SealedBatchError::job_file(
+        return Err(SealedBatchError::of_file(
             "body_mismatch",
             message,
             Some(file),

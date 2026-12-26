@@ -27,6 +27,15 @@ pub(in crate::batches) fn at(step: Step, file: &Path) -> io::Result<()> {
     meanwhile.map_or(Ok(()), |meanwhile| meanwhile(step, file))
 }
 
+/// From now on this happens just before each step of the file work in the folder.
+pub(super) fn at_each(
+    folder: &Path,
+    action: impl Fn(Step, &Path) -> io::Result<()> + Send + Sync + 'static,
+) {
+    let mut meanwhile = MEANWHILE.lock().unwrap();
+    meanwhile.insert(folder.to_owned(), Arc::new(action));
+}
+
 /// A folder that is gone with its test.
 pub(super) struct Folder(PathBuf);
 
@@ -64,10 +73,7 @@ impl Folder {
         &self,
         action: impl Fn(Step, &Path) -> io::Result<()> + Send + Sync + 'static,
     ) {
-        MEANWHILE
-            .lock()
-            .unwrap()
-            .insert(self.0.clone(), Arc::new(action));
+        at_each(&self.0, action);
     }
 
     /// The step fails with this error of the system, every time.

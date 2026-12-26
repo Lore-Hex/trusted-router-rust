@@ -240,10 +240,14 @@ impl Checker {
 
 // --- the network -----------------------------------------------------------------------------
 
-/// The sources in production. A fetch takes nothing from the environment or from a
-/// client: its certificates are checked against the authorities that are compiled
-/// in, no proxy is used, no redirect is followed, no credential and no cookie is
-/// sent, and each one has a connection of its own.
+/// The sources in production. A fetch takes no setting of the client and no proxy from
+/// the environment. It follows no redirect, sends no credential and no cookie, and has a
+/// connection of its own.
+///
+/// Its certificates are checked against the authorities that are compiled in. In a build
+/// where something turns on `reqwest`'s feature `rustls-tls-native-roots`, the system's
+/// authorities count too, and `SSL_CERT_FILE` can name those: cargo joins the features of
+/// a build, and a client cannot tell.
 pub(super) struct Network {
     connections: Option<reqwest::Client>,
 }
