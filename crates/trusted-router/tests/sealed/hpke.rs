@@ -5,20 +5,43 @@ use crate::batches::hpke::{
     check_public, message_nonce, open_shared, PrivateHalf, Refused, Schedule, Sender,
 };
 use ring::hmac;
+use std::collections::BTreeMap;
 use std::sync::Mutex;
 
-/// The keys that senders were made for, one entry for each sender.
-static BEGUN: Mutex<Vec<Vec<u8>>> = Mutex::new(Vec::new());
-
-/// Where the library says that it makes a sender for this key.
-pub(in crate::batches) fn begun(recipient: &[u8]) {
-    BEGUN.lock().unwrap().push(recipient.to_vec());
+/// A sender that was made: the key that it is for, and how many messages it was given to
+/// seal.
+struct Made {
+    recipient: Vec<u8>,
+    messages: usize,
 }
 
-/// How many senders were made for this key, which no other test may have.
-pub(super) fn times_begun(recipient: &[u8]) -> usize {
-    let begun = BEGUN.lock().unwrap();
-    begun.iter().filter(|key| *key == recipient).count()
+/// Every one, by what it encapsulated.
+static SENDERS: Mutex<BTreeMap<[u8; 32], Made>> = Mutex::new(BTreeMap::new());
+
+/// Where the library says that it has made a sender for this key.
+pub(in crate::batches) fn begun(recipient: &[u8], enc: &[u8; 32]) {
+    let made = Made {
+        recipient: recipient.to_vec(),
+        messages: 0,
+    };
+    SENDERS.lock().unwrap().insert(*enc, made);
+}
+
+/// Where it says that the sender gets a message to seal.
+pub(in crate::batches) fn seals(enc: &[u8; 32]) {
+    if let Some(made) = SENDERS.lock().unwrap().get_mut(enc) {
+        made.messages += 1;
+    }
+}
+
+/// How many messages each sender for this key was given, the fewest first. No other test may
+/// have the key.
+pub(super) fn sealed_for(recipient: &[u8]) -> Vec<usize> {
+    let senders = SENDERS.lock().unwrap();
+    let its = senders.values().filter(|made| made.recipient == recipient);
+    let mut messages: Vec<_> = its.map(|made| made.messages).collect();
+    messages.sort_unstable();
+    messages
 }
 
 fn open(
@@ -350,7 +373,8 @@ fn sealing_with_given_randomness_is_not_in_the_published_library() {
     assert_eq!(declared, "", "it is private to the file");
     // Itself, the way in for tests, and the way in that draws the randomness.
     assert_eq!(library.matches("from_randomness(").count(), 3);
-    let draws = "let randomness = Private::random()?;\n        Self::from_randomness(&randomness,";
+    let draws = "let randomness = Private::random()?;\n        \
+                 let sender = Self::from_randomness(&randomness,";
     assert!(library.contains(draws));
 }
 

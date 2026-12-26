@@ -237,12 +237,12 @@ live; the library never prints the seed and never puts it in an error. For a key
 that you pass in with `result_key`, the job file keeps only its name and public half.
 On Linux and macOS the library makes both files with mode 0600, for you alone. Windows
 does not keep that mode: there they take the access rules of their folder, so keep
-them in a folder only you can read. A call or a process that is broken off can leave a
-temporary file beside the two, whose name begins with a dot and ends with `.tmp`. It can
-hold all that the job file holds, the seed too: when you remove a job file to be rid of
-its seed, remove such files as well. The Python, JavaScript and Go clients use the same
-job file, so a job with an X25519 result key, as every job made here has, can be handed
-from one client to another.
+them in a folder only you can read. An interrupted write or a failed cleanup can leave
+temporary files in the job's folder, even if the job file never got its name. When you
+clear the seed, look for every file like `.orders-2026-12.sealed.json.<hex>.tmp`: each
+can hold all that the job file holds, the seed too. The Python, JavaScript and Go
+clients use the same job file, so a job with an X25519 result key, as every job made
+here has, can be handed from one client to another.
 
 Let one program at a time work on a job file: nothing locks it. Each change starts from
 what the file says just before, so what another program saves at that very moment can
@@ -389,17 +389,17 @@ Encrypted batches have these limits in this client:
 - **50,000 requests and 10 MiB** in one batch at most. The 10 MiB are the sealed
   body's, which is about 7.5 MiB of requests.
 - **500 arrays and objects in one another** at most in a request. In what it reads, the
-  library takes 127 of them, and 1,000,000 values in one text (32,000,000 in an answer
-  that it opened). An answer with more has no `response`, `error` or `custom_id`; its
-  `plaintext` is whole.
+  library takes 127 of them, and 2,000,000 values (16,000,000 in an answer that it
+  opened), where an object counts as 21. An answer with more has no `response`, `error`
+  or `custom_id`; its `plaintext` is whole.
 - The C interface has no calls for batches.
 
 Unsealed batches use the plain batch API, and need none of this. The library sends such
 a create once, and to the host that the client was made with. An error after that does
-not show that there is no batch. The create goes through the client like any other call:
-an HTTP client of your own does with it what it does with others (it may follow a
-redirect, say), and an `Authorization` header that you set counts only when the client
-was given no API key.
+not show that there is no batch. These are ordinary calls of the client. Its base URL is
+taken as it is, a user name in it too. An HTTP client of your own does with them what it
+does with others (it may follow a redirect, say), and an `Authorization` header that you
+set counts only when the client was given no API key.
 
 ```rust,no_run
 use serde_json::json;

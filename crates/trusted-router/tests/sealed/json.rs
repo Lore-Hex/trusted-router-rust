@@ -1,9 +1,8 @@
 //! The strict reader: what is JSON, what it keeps, and what it refuses.
 
-use super::support::Numbers;
+use super::support::{text, vectors, Numbers};
 use crate::batches::json::{
-    parse, parse_opened, parse_within, Json, LoneSurrogate, MAX_INTEGER, MAX_OPENED_VALUES,
-    MAX_VALUES,
+    parse, parse_opened, parse_within, Json, LoneSurrogate, MAX_COST, MAX_INTEGER, MAX_OPENED_COST,
 };
 use serde_json::{json, Value};
 
@@ -180,7 +179,7 @@ fn a_number_is_read_by_its_value_or_by_its_spelling() {
 /// What `serde_json` reads by itself can be one step beside the nearest number.
 #[test]
 fn a_caller_gets_a_whole_number_exactly_and_of_any_other_the_nearest() {
-    let value = |text: &str| read(text).unwrap().to_value();
+    let value = |text: &str| read(text).unwrap().into_value();
     for (text, expected) in [
         ("0", json!(0)),
         ("-7", json!(-7)),
@@ -255,28 +254,58 @@ fn the_nesting_is_bounded() {
     assert!(read(&"[".repeat(5_000_000)).is_none());
 }
 
-/// A value can take far more memory than the text that spells it.
+/// A value can take far more memory than the text that spells it, and an object most.
 #[test]
-fn the_number_of_values_is_bounded() {
-    // As the README has them.
-    assert_eq!((MAX_VALUES, MAX_OPENED_VALUES), (1_000_000, 32_000_000));
-    // The list is one of them.
-    let largest = format!("[{}0]", "0,".repeat(999_998));
-    assert!(read(&largest).is_some());
-    let larger = largest.replacen('[', "[0,", 1);
-    assert!(read(&larger).is_none());
-    assert!(parse_opened(&larger).is_some());
-    for (text, values) in [
+fn what_a_text_may_cost_is_bounded() {
+    for (text, cost) in [
         ("0", 1),
         ("[]", 1),
-        ("{}", 1),
+        ("{}", 21),
         ("[0,[true,\"a\"]]", 5),
-        ("{\"a\":{\"b\":null},\"c\":[]}", 4),
-        ("{\"a\":0,\"a\":0}", 3),
+        ("{\"a\":{\"b\":null},\"c\":[]}", 44),
+        ("{\"a\":0,\"a\":0}", 23),
     ] {
-        let within = |values| parse_within(text, LoneSurrogate::Refuse, values).is_some();
-        assert!(within(values) && !within(values - 1), "{text}");
+        let within = |cost| parse_within(text, LoneSurrogate::Refuse, cost).is_some();
+        assert!(within(cost) && !within(cost - 1), "{text}");
     }
+    // As the README has them.
+    assert_eq!((MAX_COST, MAX_OPENED_COST), (2_000_000, 16_000_000));
+    // The list costs 1, each object with its member 22, and the number after them 1.
+    let within = format!("[{}0]", r#"{"":0},"#.repeat(90_909));
+    let over = within.replacen('[', "[0,", 1);
+    assert!(read(&within).is_some() && read(&over).is_none());
+    assert!(parse_opened(&over).is_some());
+}
+
+/// A read of as many answers as a batch can have, and some 700 embeddings of 3,072 numbers
+/// each in one answer.
+#[test]
+fn the_largest_read_and_a_long_list_of_numbers_have_room() {
+    let answer = &vectors("answers.json")["cases"][0]["answers"][0]["returned_json"];
+    let mut answer: Value = serde_json::from_str(text(answer)).unwrap();
+    for (_, value) in answer.as_object_mut().unwrap() {
+        *value = "".into(); // its members count, and not how long its ciphertext is
+    }
+    let answers = vec![answer.to_string(); 50_000].join(",");
+    let finished = format!(r#"{{"id":"","sealed":true,"final":{{}},"results":[{answers}]}}"#);
+    let numbers = vec!["-0.0123456"; 700 * 3_072].join(",");
+    let embeddings = format!(r#"{{"response":[{numbers}]}}"#);
+    let entries = |json: Option<Json<'_>>, name: &str| {
+        let json = json.unwrap();
+        json.member(name).and_then(Json::list).unwrap().len()
+    };
+    assert_eq!(entries(read(&finished), "results"), 50_000);
+    assert_eq!(entries(parse_opened(&embeddings), "response"), 700 * 3_072);
+}
+
+/// What is taken out is there no more, and of the rest nothing has changed.
+#[test]
+fn a_member_that_is_taken_is_the_last_of_its_name() {
+    let mut json = read(r#"{"a":1,"b":[2],"a":[3,{"c":4,"c":5}]}"#).unwrap();
+    assert!(json.take("c").is_none());
+    assert_eq!(json.take("a").unwrap().into_value(), json!([3, { "c": 5 }]));
+    assert_eq!(json.into_value(), json!({ "a": null, "b": [2] }));
+    assert!(read("[1]").unwrap().take("a").is_none());
 }
 
 #[test]

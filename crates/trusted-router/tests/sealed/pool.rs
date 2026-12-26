@@ -189,7 +189,7 @@ async fn a_pool_job_that_the_gateway_made_is_sent_followed_and_read() {
         let results = all(&opened().await.unwrap()).await;
         if opens {
             let results = results.unwrap();
-            let answers = list(&expect["answers"]);
+            let answers = case.each("expect.answers");
             assert_eq!(results.len(), answers.len());
             let mut failed = 0;
             for ((result, answer), ran) in results
@@ -216,6 +216,7 @@ async fn a_pool_job_that_the_gateway_made_is_sent_followed_and_read() {
                 );
                 assert!(list(ran).contains(&answer["run"]));
                 failed += u64::from(!result.error.is_null());
+                answer.done();
             }
             assert_eq!(failed, number(&expect["failed"]));
         } else {

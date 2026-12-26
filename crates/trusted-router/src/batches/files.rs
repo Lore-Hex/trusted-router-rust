@@ -25,6 +25,7 @@ pub(super) enum Step {
     Link,
     Rename,
     PutBack,
+    Remove,
 }
 
 #[cfg(test)]
@@ -237,7 +238,7 @@ pub(super) fn taken(file: &Path) -> Option<bool> {
 
 fn remove_quietly(file: &Path) {
     // It is gone already, or it stays under its private name.
-    let _ = fs::remove_file(file);
+    let _ = at(Step::Remove, file).and_then(|()| fs::remove_file(file));
 }
 
 fn temporary_name(file: &Path) -> Sealed<PathBuf> {
@@ -327,7 +328,7 @@ fn give_name(temporary: &Path, file: &Path, shown: &Path) -> Sealed<()> {
 }
 
 /// A file that must not be there yet, open under a temporary name. An error calls
-/// it `shown`. When this is dropped, nothing is left under the temporary name.
+/// it `shown`. When this is dropped, the temporary name is removed, if it can be.
 pub(super) struct NewFile {
     file: PathBuf,
     shown: PathBuf,

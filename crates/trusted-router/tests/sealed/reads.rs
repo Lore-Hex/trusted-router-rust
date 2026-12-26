@@ -338,12 +338,17 @@ async fn a_summary_that_fails_its_check_is_refused_and_an_answer_beside_it_is_st
 #[tokio::test]
 async fn answers_that_cannot_be_read_are_refused() {
     let Given { world, job, .. } = accepted().await;
-    let bodies: [(&[u8], &str); 3] = [
+    // The counts of a small answer can be more than the library takes.
+    let most = format!(r#"{{"request_counts":[0{}]}}"#, ",{}".repeat(95_237));
+    let many = most.replacen('0', "0,0", 1);
+    let bodies: [(&[u8], &str); 4] = [
         (b"no", "not_json"),
         ("\u{feff}{}".as_bytes(), "byte_order_mark"),
         (b"\x22\xff\x22", "not_utf8"),
+        (many.as_bytes(), "not_json"),
     ];
     for (body, reason) in bodies {
+        let body = body.to_vec();
         world.gateway().reads(move |_, _| reply(200, body));
         let error = refused(job.refresh().await);
         assert_eq!(
@@ -351,6 +356,9 @@ async fn answers_that_cannot_be_read_are_refused() {
             (SealedBatchErrorKind::Format, reason)
         );
     }
+    world.gateway().reads(|_, _| reply(200, most));
+    let counts = job.refresh().await.unwrap().request_counts.unwrap();
+    assert_eq!(list(&counts).len(), 95_238);
 }
 
 // --- the gateway says no --------------------------------------------------------------------
@@ -758,6 +766,45 @@ async fn an_answer_that_is_no_json_or_nests_too_deep_is_given_as_it_opened() {
     }
     assert_eq!(results[2].custom_id.as_deref(), Some("deep"));
     assert!(results[2].response == 1 && results[2].error.is_array());
+}
+
+/// Small objects take far more memory than their text. So there is a limit, and an answer
+/// over it is still given as it opened.
+#[tokio::test]
+async fn an_answer_of_very_many_objects_is_given_as_it_opened() {
+    let Given { world, job, batch } = accepted().await;
+    // Each costs 21, and what is around them 24, of the 16,000,000 that an answer may cost.
+    let many = |objects: usize| {
+        let objects = ",{}".repeat(objects);
+        format!(r#"{{"custom_id":"many","response":[0{objects}]}}"#)
+    };
+    let texts = [many(761_903), many(761_904), batch.plaintext(2)];
+    let answers = texts.iter().enumerate().map(|(index, text)| {
+        let plaintext = Some(text.as_str());
+        batch.answer_with(
+            index,
+            &Instead {
+                plaintext,
+                ..Instead::default()
+            },
+        )
+    });
+    let answers = answers.collect();
+    world
+        .gateway()
+        .reads_as(&batch.finished_with(batch.summary(), answers));
+    let results = all(&job).await.unwrap();
+    for (result, text) in results.iter().zip(&texts) {
+        assert!(result.plaintext == text.as_bytes(), "{}", result.index);
+    }
+    let read = |result: &SealedBatchResult| {
+        let entries = result.response.as_array().map(Vec::len);
+        (result.custom_id.clone(), entries)
+    };
+    assert_eq!(read(&results[0]), (Some("many".to_owned()), Some(761_904)));
+    assert_eq!(read(&results[1]), (None, None));
+    assert_eq!(results[1].response, Value::Null);
+    assert!(results[2].custom_id.is_some());
 }
 
 /// As every other reader of numbers has them, to the last digit.

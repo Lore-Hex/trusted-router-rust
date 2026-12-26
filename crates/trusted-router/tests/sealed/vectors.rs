@@ -241,18 +241,20 @@ mod run {
                 ],
             );
             assert_eq!(hex(&encoded), text(&epoch["record_canonical_hex"]));
-            let suites = epoch["suites"].as_object().unwrap();
-            assert_eq!(suites.keys().collect::<Vec<_>>(), [X25519, XWING]);
-            for (name, key) in suites {
-                let suite = Suite::named(name).unwrap();
+            let suites = epoch.each("suites");
+            let names: Vec<_> = suites.iter().map(Case::id).collect();
+            assert_eq!(names, [X25519, XWING]);
+            for key in suites {
+                let suite = Suite::named(key.id()).unwrap();
                 assert_eq!(key_id(suite, &b64(&key["public_b64"])), text(&key["id"]));
                 if suite == Suite::XWing {
                     refused_for_its_suite(&require_suite(suite).unwrap_err());
-                    continue;
+                } else {
+                    let private = PrivateHalf::from_seed(&unhex32(&key["derive_ikm_hex"]));
+                    assert_eq!(private.bytes().as_slice(), unhex(&key["private_hex"]));
+                    assert_eq!(private.public().as_slice(), b64(&key["public_b64"]));
                 }
-                let private = PrivateHalf::from_seed(&unhex32(&key["derive_ikm_hex"]));
-                assert_eq!(private.bytes().as_slice(), unhex(&key["private_hex"]));
-                assert_eq!(private.public().as_slice(), b64(&key["public_b64"]));
+                key.done();
             }
             epoch.done();
         }
@@ -326,11 +328,12 @@ mod run {
                 text(&case["batch_id"])
             );
             let body = parse_sealed_create(text(&case["create_body_json"]).as_bytes()).unwrap();
-            let requests = list(&case["requests"]).iter();
-            let sealed: Vec<_> = requests
-                .map(|request| b64(&request["ciphertext_b64"]))
-                .collect();
-            assert_eq!(body.requests, sealed);
+            let requests = case.each("requests");
+            assert_eq!(body.requests.len(), requests.len());
+            for (sealed, request) in body.requests.iter().zip(requests) {
+                assert_eq!(*sealed, b64(&request["ciphertext_b64"]));
+                request.done();
+            }
             let seal: SealBlock =
                 read_one_spelling(text(&case["seal_block_json"]).as_bytes()).unwrap();
             assert!(body.seal == seal);
@@ -378,12 +381,13 @@ mod run {
                     .unwrap();
             let mut sealed = Vec::new();
             let mut sizes = Vec::new();
-            for request in list(&case["requests"]) {
+            for request in case.each("requests") {
                 let aad = item_aad(number(&request["index"])).unwrap();
                 assert_eq!(hex(&aad), text(&request["aad_hex"]));
                 let plaintext = text(&request["plaintext"]).as_bytes();
                 sizes.push(plaintext.len());
                 sealed.push(sender.seal(&aad, plaintext).unwrap());
+                request.done();
             }
             assert_eq!(frame.fitting(&sizes).unwrap(), sizes.len());
             let (id, body) = frame.encode(sender.enc(), &sealed).unwrap();
@@ -407,13 +411,14 @@ mod run {
                 .map(|request| optional(&request["plaintext"]))
                 .collect();
             assert_eq!(whole, plaintexts);
-            let bodies = list(&case["bodies_that_must_not_open"]);
+            let bodies = case.each("bodies_that_must_not_open");
             assert_eq!(bodies.len(), 12);
             for entry in bodies {
                 let opened = opened(text(&entry["body_json"]), text(&entry["owner"]));
                 let first = opened.iter().position(Option::is_none);
                 let found = json!({ "opens": first.is_none(), "first_failing_index": first });
                 assert_eq!(found, entry["expect"], "{}", entry["variant"]);
+                entry.done();
             }
             case.done();
         }
@@ -473,8 +478,8 @@ mod run {
             assert_eq!(hex(&message), text(&case["receipt"]["message_hex"]));
             let receipt = text(&case["receipt"]["receipt_b64"]);
             verify_stored_receipt(&view, receipt).unwrap();
-            for entry in list(&case["receipts_that_must_not_verify"]) {
-                let checked = changed_view(&view, entry);
+            for entry in case.each("receipts_that_must_not_verify") {
+                let checked = changed_view(&view, &entry);
                 let verified = verify_stored_receipt(&checked, text(&entry["receipt_b64"]));
                 assert_eq!(
                     reason(verified),
@@ -482,6 +487,7 @@ mod run {
                     "{}",
                     entry["variant"]
                 );
+                entry.done();
             }
             let seal: Value = serde_json::from_str(text(&case["api_seal_json"])).unwrap();
             let object = json!({ "id": view.batch_id, "sealed": true, "seal": seal }).to_string();
@@ -495,7 +501,7 @@ mod run {
                     receipt
                 );
             }
-            for refusal in list(&case["refusals"]) {
+            for refusal in case.each("refusals") {
                 let why = text(&refusal["reason"]);
                 let message = refusal_message(&view.batch_id, &view.header_hash, why);
                 assert_eq!(hex(&message), text(&refusal["message_hex"]));
@@ -516,17 +522,20 @@ mod run {
                         (why, text(&refusal["json"]))
                     );
                 }
+                refusal.done();
             }
-            for entry in list(&case["handed_on_that_must_not_be_accepted"]) {
+            for entry in case.each("handed_on_that_must_not_be_accepted") {
                 let raw = text(&entry["handed_on_json"]).as_bytes();
                 let read = verdict(verify_create_reply(&view, 200, raw));
                 assert_eq!(read, entry["expect"], "{}", entry["variant"]);
+                entry.done();
             }
-            for entry in list(&case["answers_with_a_member_given_twice"]) {
+            for entry in case.each("answers_with_a_member_given_twice") {
                 let status = if entry["answer"] == "409" { 409 } else { 200 };
                 let raw = text(&entry["json"]).as_bytes();
                 let read = verdict(verify_create_reply(&view, status, raw));
                 assert_eq!(read, entry["expect"], "{}", entry["variant"]);
+                entry.done();
             }
             let stored = |view: &BatchView, raw: &str| {
                 reason(verify_stored_refusal(
@@ -534,7 +543,7 @@ mod run {
                     &super::super::support::to_b64(raw),
                 ))
             };
-            for entry in list(&case["refusal_signatures_that_must_not_verify"]) {
+            for entry in case.each("refusal_signatures_that_must_not_verify") {
                 let raw = format!(
                     r#"{{"batch_id":"{}","epoch":"{}","reason":"{}","sig":"{}"}}"#,
                     text(&entry["batch_id"]),
@@ -542,10 +551,11 @@ mod run {
                     text(&entry["reason"]),
                     text(&entry["sig_b64"])
                 );
-                let read = stored(&changed_view(&view, entry), &raw);
+                let read = stored(&changed_view(&view, &entry), &raw);
                 assert_eq!(read, "refusal_signature", "{}", entry["variant"]);
+                entry.done();
             }
-            for entry in list(&case["refusals_that_must_not_be_accepted"]) {
+            for entry in case.each("refusals_that_must_not_be_accepted") {
                 let checked = view_of(&case["this_batch"], text(&entry["signing_key"]));
                 let read = stored(&checked, text(&entry["json"]));
                 assert_eq!(
@@ -554,6 +564,7 @@ mod run {
                     "{}",
                     entry["variant"]
                 );
+                entry.done();
             }
             case.done();
         }
@@ -602,7 +613,7 @@ mod run {
                 assert_eq!(read.rule, text(&detail["rule"]));
                 assert_eq!(read.message, text(&detail["message"]));
             }
-            for entry in list(&detail["details_that_must_not_be_shown"]) {
+            for entry in case.each("validation_detail.details_that_must_not_be_shown") {
                 let checked = if entry["checked_by"] == "this_batch" {
                     &view
                 } else {
@@ -614,6 +625,7 @@ mod run {
                 };
                 let read = reason(shown(checked, text(&entry["detail_json"])));
                 assert_eq!(read, expected, "{}", entry["variant"]);
+                entry.done();
             }
             case.done();
         }
@@ -684,6 +696,30 @@ mod run {
         view_of(case, text(&case["signing_key"]))
     }
 
+    /// The key schedule of one message, given its shared secret.
+    fn is_scheduled(shared: &[u8; 32], info: &[u8], hpke: &Value) {
+        let schedule = Schedule::new(shared, info);
+        assert_eq!(schedule.key().as_slice(), unhex(&hpke["key_hex"]));
+        assert_eq!(
+            schedule.base_nonce().as_slice(),
+            unhex(&hpke["base_nonce_hex"])
+        );
+        assert_eq!(
+            schedule.exporter().as_slice(),
+            unhex(&hpke["exporter_secret_hex"])
+        );
+    }
+
+    fn place<'a>(view: &'a BatchView, index: u64, run: &'a str) -> Place<'a> {
+        Place {
+            batch_id: &view.batch_id,
+            header_hash: &view.header_hash,
+            index,
+            count: view.header.count,
+            run,
+        }
+    }
+
     pub(super) fn messages_and_key_schedules_of_answers(seen: &Seen) {
         for case in seen.cases("answers.json", "cases") {
             let view = view_of_answers(&case);
@@ -705,33 +741,31 @@ mod run {
                 assert_eq!(private.public().as_slice(), b64(&key["public_b64"]));
                 private
             });
-            for entry in list(&case["answers"]) {
+            for entry in case.each("answers") {
                 let answer: ReturnedAnswer = rebuilt(text(&entry["returned_json"])).unwrap();
-                let place = Place {
-                    batch_id: &view.batch_id,
-                    header_hash: &view.header_hash,
-                    index: number(&entry["index"]),
-                    count: view.header.count,
-                    run: text(&entry["run"]),
-                };
+                let place = place(&view, number(&entry["index"]), text(&entry["run"]));
                 let info = answer_info(place);
                 assert_eq!(hex(&info), text(&entry["info_hex"]));
                 let message = answer_message(place, &answer.enc, &answer.ciphertext);
                 assert_eq!(hex(&message), text(&entry["signature_message_hex"]));
-                let Some(private) = &private else { continue };
-                let hpke = &entry["hpke"];
-                let shared = private.decapsulate(&answer.enc).unwrap();
-                assert_eq!(shared.as_slice(), unhex(&hpke["shared_secret_hex"]));
-                let schedule = Schedule::new(&shared, &info);
-                assert_eq!(schedule.key().as_slice(), unhex(&hpke["key_hex"]));
-                assert_eq!(
-                    schedule.base_nonce().as_slice(),
-                    unhex(&hpke["base_nonce_hex"])
-                );
-                assert_eq!(
-                    schedule.exporter().as_slice(),
-                    unhex(&hpke["exporter_secret_hex"])
-                );
+                if let Some(private) = &private {
+                    let hpke = &entry["hpke"];
+                    let shared = private.decapsulate(&answer.enc).unwrap();
+                    assert_eq!(shared.as_slice(), unhex(&hpke["shared_secret_hex"]));
+                    is_scheduled(&shared, &info, hpke);
+                }
+                entry.done();
+            }
+            for hpke in case.each("extra_answers_hpke") {
+                let extra = text(&case["extra_answers"][hpke.id()]);
+                let extra: ReturnedAnswer = rebuilt(extra).unwrap();
+                assert_eq!(extra.enc, b64(&hpke["enc_b64"]));
+                // What another batch's answer is bound to is not in the file.
+                if private.is_some() && hpke.id() != "answer-1-of-another-batch" {
+                    let info = answer_info(place(&view, extra.index, &extra.run));
+                    is_scheduled(&unhex32(&hpke["shared_secret_hex"]), &info, &hpke);
+                }
+                hpke.done();
             }
             case.done();
         }
@@ -753,7 +787,7 @@ mod run {
                 };
                 text(json).to_owned()
             };
-            for entry in list(&case["client_checks"]) {
+            for entry in case.each("client_checks") {
                 let answers = list(&entry["answers"])
                     .iter()
                     .map(|name| stored(text(name)));
@@ -796,6 +830,7 @@ mod run {
                         assert!(opener.is_none() || opened.len() == view.header.count);
                     }
                 }
+                entry.done();
             }
             case.done();
         }
@@ -824,9 +859,10 @@ mod run {
                 assert_eq!(summary, text(&case["summary"]["json"]));
                 assert!(answers == expected, "{name}");
             }
-            for entry in list(&case["reads_with_a_member_given_twice"]) {
+            for entry in case.each("reads_with_a_member_given_twice") {
                 let read = verdict(read_and_check(text(&entry["json"]).as_bytes(), &view));
                 assert_eq!(read, entry["expect"], "{}", entry["variant"]);
+                entry.done();
             }
             case.done();
         }
@@ -890,7 +926,7 @@ mod run {
         }
     }
 
-    fn spells<T: OneSpelling>(entry: &Value) {
+    fn spells<T: OneSpelling>(entry: &Case<'_>) {
         assert_eq!(T::LIMIT as u64, number(&entry["limit"]));
         let valid = text(&entry["valid_json"]);
         assert_eq!(
@@ -898,9 +934,7 @@ mod run {
             valid
         );
         assert_eq!(rebuilt::<T>(valid).unwrap().write(), valid);
-        let invalid = list(&entry["invalid"]);
-        assert!(invalid.len() > 5);
-        for variant in invalid {
+        for variant in entry.each("invalid") {
             assert_eq!(variant["expect"], "refused");
             let read = read_one_spelling::<T>(&b64(&variant["json_b64"]));
             assert!(
@@ -908,6 +942,7 @@ mod run {
                 "{}",
                 variant["variant"]
             );
+            variant.done();
         }
         let long = vec![b' '; T::LIMIT + 1];
         assert_eq!(reason(read_one_spelling::<T>(&long)), "too_large");

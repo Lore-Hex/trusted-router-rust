@@ -285,6 +285,13 @@ fn case_ids(cases: &Value) -> Vec<String> {
     ids
 }
 
+fn entries_of(cases: &Value) -> Vec<&Value> {
+    match cases {
+        Value::Array(cases) => cases.iter().collect(),
+        cases => cases.as_object().unwrap().values().collect(),
+    }
+}
+
 fn named_cases(cases: &Value) -> Vec<String> {
     let name = |entry: &Value| {
         ["name", "variant", "object", "mode"]
@@ -303,9 +310,9 @@ fn named_cases(cases: &Value) -> Vec<String> {
     }
 }
 
-/// Every set of cases in a file, by its dotted path: a list of objects, or an
-/// object of objects.
-fn case_sets(value: &Value, path: &str, sets: &mut BTreeMap<String, BTreeSet<String>>) {
+/// Every set of cases, by its dotted path: a list of objects, or an object of objects.
+/// Before the path of one that is inside of a case is that case's own, in `case`.
+fn case_sets(value: &Value, case: &str, path: &str, sets: &mut BTreeMap<String, BTreeSet<String>>) {
     let is_set = match value {
         Value::Array(entries) => !entries.is_empty() && entries.iter().all(Value::is_object),
         Value::Object(members) => {
@@ -314,7 +321,11 @@ fn case_sets(value: &Value, path: &str, sets: &mut BTreeMap<String, BTreeSet<Str
         _ => false,
     };
     if is_set {
-        sets.insert(path.to_owned(), case_ids(value).into_iter().collect());
+        let (set, ids) = (format!("{case}{path}"), case_ids(value));
+        for (id, entry) in ids.iter().zip(entries_of(value)) {
+            case_sets(entry, &format!("{set} {id} "), "", sets);
+        }
+        sets.insert(set, ids.into_iter().collect());
     } else if let Value::Object(members) = value {
         for (name, member) in members {
             let path = if path.is_empty() {
@@ -322,10 +333,36 @@ fn case_sets(value: &Value, path: &str, sets: &mut BTreeMap<String, BTreeSet<Str
             } else {
                 format!("{path}.{name}")
             };
-            case_sets(member, &path, sets);
+            case_sets(member, case, &path, sets);
         }
     }
 }
+
+/// The sets inside of a case that nothing runs, after their file: only the gateway reads
+/// those of `spelling.json`, and the others are of X-Wing, for which this library opens
+/// nothing.
+const NOT_RUN_INSIDE: [(&str, &str); 8] = [
+    (
+        "gateway/pool-job.json",
+        "cases 1:pool-xwing-refused expect.answers",
+    ),
+    (
+        "sealing.json",
+        "cases 1:managed-xwing bodies_that_must_not_open",
+    ),
+    (
+        "sealing.json",
+        "cases 3:pool-xwing bodies_that_must_not_open",
+    ),
+    (
+        "sealing.json",
+        "cases 4:managed-xwing-result-x25519 bodies_that_must_not_open",
+    ),
+    ("spelling.json", "objects 2:stored receipt invalid"),
+    ("spelling.json", "objects 5:manifest, v 2 invalid"),
+    ("spelling.json", "objects 6:stored answer invalid"),
+    ("spelling.json", "objects 9:deletion marker invalid"),
+];
 
 /// The cases that were taken, by file and set, each with how many times it was taken and
 /// not run.
@@ -340,7 +377,18 @@ pub(super) struct Case<'a> {
     seen: &'a Seen,
 }
 
-impl Case<'_> {
+impl<'a> Case<'a> {
+    pub(super) fn id(&self) -> &str {
+        &self.id
+    }
+
+    /// Every case of a set that is inside of this one, to be run too.
+    pub(super) fn each(&self, path: &str) -> Vec<Case<'a>> {
+        let (file, set) = &self.set;
+        let set = (file.clone(), format!("{set} {} {path}", self.id));
+        self.seen.take(&set, &self.value, path, &[])
+    }
+
     pub(super) fn done(self) {
         let mut sets = self.seen.0.borrow_mut();
         let left = sets
@@ -367,32 +415,37 @@ impl Seen {
     /// Every case of a set but the named ones, which this library has nothing to
     /// do with.
     pub(super) fn cases_but(&self, file: &str, path: &str, left_out: &[&str]) -> Vec<Case<'_>> {
-        let whole = vectors(file);
-        let cases = path.split('.').fold(&whole, |value, part| &value[part]);
+        let set = (file.to_owned(), path.to_owned());
+        self.take(&set, &vectors(file), path, left_out)
+    }
+
+    fn take(
+        &self,
+        set: &(String, String),
+        whole: &Value,
+        path: &str,
+        left_out: &[&str],
+    ) -> Vec<Case<'_>> {
+        let cases = path.split('.').fold(whole, |value, part| &value[part]);
         let ids = case_ids(cases);
-        assert!(!ids.is_empty(), "{file} {path} is empty");
+        assert!(!ids.is_empty(), "{set:?} is empty");
         let is_left_out = |id: &String| {
             left_out
                 .iter()
                 .any(|name| id.split_once(':').is_some_and(|(_, id)| id == *name))
         };
         let found = ids.iter().filter(|id| is_left_out(id)).count();
-        assert_eq!(found, left_out.len(), "{file} {path}: {left_out:?}");
-        let entries: Vec<Value> = match cases {
-            Value::Array(entries) => entries.clone(),
-            cases => cases.as_object().unwrap().values().cloned().collect(),
-        };
-        let set = (file.to_owned(), path.to_owned());
+        assert_eq!(found, left_out.len(), "{set:?}: {left_out:?}");
         let mut sets = self.0.borrow_mut();
         let taken = sets.entry(set.clone()).or_default();
         let mut run = Vec::new();
-        for (value, id) in entries.into_iter().zip(ids) {
+        for (value, id) in entries_of(cases).into_iter().zip(ids) {
             let left = taken.entry(id.clone()).or_default();
             if is_left_out(&id) {
                 continue;
             }
             *left += 1;
-            let (set, seen) = (set.clone(), self);
+            let (value, set, seen) = (value.clone(), set.clone(), self);
             run.push(Case {
                 value,
                 set,
@@ -406,7 +459,10 @@ impl Seen {
     /// The cases of the file that nobody took, and those that a test took and did not run.
     pub(super) fn not_run(&self, file: &str) -> Vec<String> {
         let mut sets = BTreeMap::new();
-        case_sets(&vectors(file), "", &mut sets);
+        case_sets(&vectors(file), "", "", &mut sets);
+        for (_, set) in NOT_RUN_INSIDE.iter().filter(|(of, _)| *of == file) {
+            assert!(sets.remove(*set).is_some(), "{file} {set}: not there");
+        }
         let taken = self.0.borrow();
         let known = |(of, path): &(String, String)| of != file || sets.contains_key(path);
         assert!(taken.keys().all(known), "{file}: a set that is not found");
@@ -449,4 +505,14 @@ fn a_case_that_a_test_does_not_run_is_noticed() {
     drop(again.next());
     again.for_each(Case::done);
     assert_eq!(seen.not_run(FILE), nobody[..1]);
+    // One inside of a case that itself counts as run is noticed too.
+    let seen = Seen::default();
+    for case in seen.cases("epochs.json", "epochs") {
+        let mut suites = case.each("suites");
+        assert_eq!(suites.pop().unwrap().id(), XWING);
+        suites.into_iter().for_each(Case::done);
+        case.done();
+    }
+    let left = ["epoch", "other-epoch"].map(|epoch| format!("epochs {epoch} suites {XWING}"));
+    assert_eq!(seen.not_run("epochs.json"), left);
 }

@@ -18,10 +18,12 @@ use serde_json::{json, Value};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
+#[cfg(feature = "blocking")]
+use trusted_router::BlockingClient;
 use trusted_router::{
-    AttestationPolicy, AttestationVerificationOptions, BlockingClient, BroadcastDestination,
-    CallOptions, ChatMessage, ChatRequest, Client, DocumentVerificationOptions, ErrorKind,
-    ModelFilters, Plane, ProviderPreferences, ResponsesRequest,
+    AttestationPolicy, AttestationVerificationOptions, BroadcastDestination, CallOptions,
+    ChatMessage, ChatRequest, Client, DocumentVerificationOptions, ErrorKind, ModelFilters, Plane,
+    ProviderPreferences, ResponsesRequest,
 };
 use wiremock::matchers::{body_json, header, method, path, query_param};
 use wiremock::{Mock, MockServer, Request, ResponseTemplate};
@@ -66,10 +68,12 @@ fn no_description_has_an_api_key_or_what_a_header_says_in_it() {
     };
     let options = &request.call_options;
     let client = builder.clone().build().unwrap();
+    #[cfg(feature = "blocking")]
     let blocking = BlockingClient::from_builder(builder.clone()).unwrap();
     for shown in [
         format!("{builder:?} {builder:#?}"),
         format!("{client:?} {client:#?}"),
+        #[cfg(feature = "blocking")]
         format!("{blocking:?} {blocking:#?}"),
         format!("{options:?} {options:#?}"),
         format!("{request:?} {request:#?}"),

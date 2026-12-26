@@ -14,18 +14,23 @@ use serde_json::{Number, Value};
 use std::borrow::Cow;
 use std::collections::HashSet;
 use std::fmt;
+use std::mem;
 
 /// How deep the containers of a text may nest. It bounds the recursion here and
 /// when a value is dropped, and it is what `serde_json` allows.
 const MAX_DEPTH: usize = 127;
 
-/// How many values a text may have, other than an opened answer. Each takes far more
-/// memory than the byte or two that can spell it. A read of 50,000 answers has fewer
-/// than 500,000.
-pub(super) const MAX_VALUES: usize = 1_000_000;
+/// What a text may cost: 1 for each value in it, and [`OBJECT`] more for each object. That
+/// bounds the memory that it takes once it is read, which is far more than the two or three
+/// bytes that can spell a value. A read of 50,000 answers costs some 1,300,000.
+pub(super) const MAX_COST: usize = 2_000_000;
 
-/// The same for an opened answer: a long list of embeddings has millions of numbers.
-pub(super) const MAX_OPENED_VALUES: usize = 32_000_000;
+/// The same for an answer that was opened: a long list of embeddings has millions of
+/// numbers.
+pub(super) const MAX_OPENED_COST: usize = 16_000_000;
+
+/// The map that a caller gets of an object takes as much memory as some 20 values.
+const OBJECT: usize = 20;
 
 /// 2^53. Every whole number of these formats is at most this one, so that every
 /// JSON reader keeps it exactly.
@@ -36,7 +41,9 @@ pub(super) const MAX_INTEGER: u64 = 1 << 53;
 pub(super) enum LoneSurrogate {
     /// The text is not read at all.
     Refuse,
-    /// The half is read as U+FFFD, as writing it as UTF-8 makes it.
+    /// The half is read as U+FFFD, as writing it as UTF-8 makes it. That goes for every text
+    /// of a job file, those of `replaces` and `key_evidence` too: a later change of the file
+    /// writes U+FFFD there.
     Replace,
 }
 
@@ -75,23 +82,23 @@ impl fmt::Debug for Json<'_> {
 }
 
 /// Reads one JSON value with nothing but white space around it. One that nests too deep
-/// or has too many values in it is not read either.
+/// or costs more than [`MAX_COST`] is not read either.
 pub(super) fn parse(text: &str, lone: LoneSurrogate) -> Option<Json<'_>> {
-    parse_within(text, lone, MAX_VALUES)
+    parse_within(text, lone, MAX_COST)
 }
 
-/// The same for an answer that was opened.
+/// The same for an answer that was opened, which may cost [`MAX_OPENED_COST`].
 pub(super) fn parse_opened(text: &str) -> Option<Json<'_>> {
-    parse_within(text, LoneSurrogate::Replace, MAX_OPENED_VALUES)
+    parse_within(text, LoneSurrogate::Replace, MAX_OPENED_COST)
 }
 
-/// The same with at most `values` values, the one that has the others in it included.
-pub(super) fn parse_within(text: &str, lone: LoneSurrogate, values: usize) -> Option<Json<'_>> {
+/// The same for a text that may cost this much.
+pub(super) fn parse_within(text: &str, lone: LoneSurrogate, cost: usize) -> Option<Json<'_>> {
     let mut reader = Reader {
         text,
         at: 0,
         lone,
-        left: values,
+        left: cost,
     };
     let value = reader.value(0)?;
     reader.space();
@@ -114,6 +121,16 @@ impl<'a> Json<'a> {
             .rev()
             .find(|member| member.name == name)
             .map(|member| &member.value)
+    }
+
+    /// Takes the value of the member of this name out. Of a member given twice the last
+    /// counts.
+    pub(super) fn take(&mut self, name: &str) -> Option<Json<'a>> {
+        let Self::Object(members) = self else {
+            return None;
+        };
+        let member = members.iter_mut().rfind(|member| member.name == name)?;
+        Some(mem::replace(&mut member.value, Self::Null))
     }
 
     pub(super) fn text(&self) -> Option<&str> {
@@ -172,17 +189,18 @@ impl<'a> Json<'a> {
         (is_integer && spelled.parse().is_ok_and(f64::is_finite)).then_some(i64::MIN)
     }
 
-    /// The value as a caller gets it. Of a member given twice the last counts.
-    pub(super) fn to_value(&self) -> Value {
+    /// The value as a caller gets it. Each part of this one goes as it is converted, so that
+    /// the two are never there whole at once. Of a member given twice the last counts.
+    pub(super) fn into_value(self) -> Value {
         match self {
             Self::Null => Value::Null,
-            Self::Flag(flag) => Value::Bool(*flag),
+            Self::Flag(flag) => Value::Bool(flag),
             Self::Number(spelled) => number_of(spelled),
-            Self::Text(text) => Value::String(text.to_string()),
-            Self::List(entries) => entries.iter().map(Self::to_value).collect(),
+            Self::Text(text) => Value::String(text.into_owned()),
+            Self::List(entries) => entries.into_iter().map(Self::into_value).collect(),
             Self::Object(members) => members
-                .iter()
-                .map(|member| (member.name.to_string(), member.value.to_value()))
+                .into_iter()
+                .map(|member| (member.name.into_owned(), member.value.into_value()))
                 .collect(),
         }
     }
@@ -221,7 +239,7 @@ struct Reader<'a> {
     /// Where the next byte is. It is never past the end of the text.
     at: usize,
     lone: LoneSurrogate,
-    /// How many more values the text may have.
+    /// What the rest of the text may cost.
     left: usize,
 }
 
@@ -245,6 +263,12 @@ impl<'a> Reader<'a> {
         found
     }
 
+    /// Takes this off what the rest may cost, or gives nothing when that is less.
+    fn pay(&mut self, cost: usize) -> Option<()> {
+        self.left = self.left.checked_sub(cost)?;
+        Some(())
+    }
+
     fn space(&mut self) {
         while matches!(self.peek(), Some(b' ' | b'\t' | b'\n' | b'\r')) {
             self.at += 1;
@@ -253,7 +277,7 @@ impl<'a> Reader<'a> {
 
     /// The value here, inside of `depth` containers.
     fn value(&mut self, depth: usize) -> Option<Json<'a>> {
-        self.left = self.left.checked_sub(1)?;
+        self.pay(1)?;
         self.space();
         match self.peek()? {
             b'{' => self.object(depth),
@@ -277,6 +301,7 @@ impl<'a> Reader<'a> {
         if depth >= MAX_DEPTH || !self.take(b'{') {
             return None;
         }
+        self.pay(OBJECT)?;
         let mut members = Vec::new();
         self.space();
         if self.take(b'}') {
@@ -317,6 +342,7 @@ impl<'a> Reader<'a> {
             entries.push(self.value(depth + 1)?);
             self.space();
             if self.take(b']') {
+                entries.shrink_to_fit(); // so that a value takes no more than its own place
                 return Some(Json::List(entries));
             }
             if !self.take(b',') {

@@ -30,8 +30,9 @@
 ### Fixed
 
 - The `Debug` forms of `Client`, `ClientBuilder`, `CallOptions` and `BlockingClient` no
-  longer show the API key and the values of headers, only whether there is a key and the
-  headers' names.
+  longer show the API key and the values of the headers that you give, only whether there
+  is a key and the headers' names. They show the workspace ID and the idempotency key as
+  before.
 - The `Debug` forms of the sign-in types no longer show the delegated key, the code, the
   verifier, the state and who signed in: `OAuthPkcePair`, `OAuthAuthorizeOptions`,
   `OAuthAuthorization`, `OAuthKeyExchangeRequest`, `OAuthKeyExchangeResponse`,

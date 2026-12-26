@@ -38,8 +38,8 @@ pub enum Plane {
 
 /// Per-call transport overrides.
 ///
-/// Its `Debug` form says whether an API key is set, and names the headers without their
-/// values.
+/// Its `Debug` form says whether an API key is set, and names the headers that you give
+/// without their values. It shows the workspace ID and the idempotency key.
 #[derive(Clone, Default)]
 pub struct CallOptions {
     /// API key override. An empty string deliberately suppresses authentication.
@@ -116,8 +116,8 @@ pub(crate) fn host_only(given: &str) -> String {
 
 /// Builder for an asynchronous [`Client`].
 ///
-/// Its `Debug` form says whether an API key is set, and names the headers without their
-/// values.
+/// Its `Debug` form says whether an API key is set, and names the headers that you give
+/// without their values. It shows the workspace ID.
 #[derive(Clone)]
 pub struct ClientBuilder {
     pub(crate) api_key: Option<String>,
@@ -405,8 +405,8 @@ fn build_owned_http(
 
 /// Asynchronous `TrustedRouter` SDK client.
 ///
-/// Its `Debug` form says whether an API key is set, and names the headers without their
-/// values.
+/// Its `Debug` form says whether an API key is set, and names the headers that you give
+/// without their values. It shows the workspace ID.
 #[derive(Clone)]
 pub struct Client {
     pub(crate) api_key: Option<String>,

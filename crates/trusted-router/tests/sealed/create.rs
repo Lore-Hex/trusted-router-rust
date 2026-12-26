@@ -9,7 +9,7 @@ use super::gateway::{
 };
 use super::holder::{bytes_of, edited, image, random, signing_key, Holder, NOW};
 use super::hosts::{Update, AUTHORITY};
-use super::hpke::times_begun;
+use super::hpke::sealed_for;
 use super::reads::refused;
 use super::support::{b64, number, text, GivesError, KeyStore};
 use crate::batches::call::Reply;
@@ -206,6 +206,30 @@ async fn a_batch_goes_from_its_create_to_its_opened_answers() {
         assert_eq!(result.response["body"]["echo"], order["body"]);
     }
     assert_eq!(results.len(), 3);
+}
+
+/// The README names such a file, and what it can hold.
+#[tokio::test]
+async fn a_temporary_file_that_cannot_be_removed_ends_nothing_and_stays_with_the_seed() {
+    let world = World::new();
+    world.folder.meanwhile(|step, _| match step {
+        Step::Remove => Err(std::io::ErrorKind::PermissionDenied.into()),
+        _ => Ok(()),
+    });
+    let job = create(&world).await.unwrap();
+    assert_eq!(state(&job).await, SealedBatchState::Accepted);
+    assert!(!world.body().exists());
+    let its_own = |name: &String| {
+        let hex = name.strip_prefix(".orders.sealed.json.");
+        let hex = hex.and_then(|name| name.strip_suffix(".tmp"));
+        hex.is_some_and(|hex| hex.len() == 16 && hex.bytes().all(|b| b.is_ascii_hexdigit()))
+    };
+    let names = world.folder.names().into_iter();
+    let left: Vec<_> = names.filter(its_own).collect();
+    assert_eq!(left.len(), 1);
+    let seed = |name: &str| world.stored(name)["result_key"]["private_seed"].clone();
+    assert!(seed(JOB).is_string());
+    assert_eq!(seed(&left[0]), seed(JOB));
 }
 
 #[tokio::test]
@@ -465,22 +489,23 @@ async fn when_the_evidence_has_gone_stale_at_the_decision_the_key_is_checked_onc
 }
 
 /// The clock is read for the check, and right before and right after the encapsulation:
-/// evidence that has expired by then gives no sender, or one that seals nothing.
+/// evidence that has expired by then gives no sender, or one that seals none of the three
+/// requests.
 #[tokio::test]
 async fn the_encapsulation_is_made_between_two_looks_at_the_evidence() {
     const LATE: u64 = NOW + 3000;
-    for (readings, senders, is_taken) in [
-        (vec![NOW, NOW, NOW], 1, true),
-        (vec![NOW, NOW, LATE, NOW, NOW, NOW], 2, true),
-        (vec![NOW, LATE, NOW, NOW, NOW], 1, true),
-        (vec![NOW, LATE, NOW, LATE], 0, false),
-        (vec![NOW, NOW, LATE, NOW, NOW, LATE], 2, false),
+    for (readings, sealed, is_taken) in [
+        (vec![NOW, NOW, NOW], vec![3], true),
+        (vec![NOW, NOW, LATE, NOW, NOW, NOW], vec![0, 3], true),
+        (vec![NOW, LATE, NOW, NOW, NOW], vec![3], true),
+        (vec![NOW, LATE, NOW, LATE], vec![], false),
+        (vec![NOW, NOW, LATE, NOW, NOW, LATE], vec![0, 0], false),
     ] {
         let world = World::new();
         world.gateway().readings.extend(&readings);
         let result = create(&world).await;
         let key = world.gateway().epoch().recipient.public();
-        assert_eq!(times_begun(&key), senders, "{readings:?}");
+        assert_eq!(sealed_for(&key), sealed, "{readings:?}");
         assert!(world.gateway().readings.is_empty(), "{readings:?}");
         if is_taken {
             assert_eq!(state(&result.unwrap()).await, SealedBatchState::Accepted);
@@ -2532,7 +2557,7 @@ async fn both_files_are_written_named_and_synced_before_the_create_is_sent() {
             Step::Link => format!("name {name}"),
             Step::SyncFolder => "sync the folder".to_owned(),
             Step::Rename => "replace the job file".to_owned(),
-            Step::Open | Step::Read | Step::PutBack => return Ok(()),
+            Step::Open | Step::Read | Step::PutBack | Step::Remove => return Ok(()),
         };
         log.lock().unwrap().push(said);
         Ok(())

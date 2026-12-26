@@ -140,6 +140,7 @@ fn is_object(value: Option<&Json<'_>>) -> bool {
 }
 
 struct Bundle<'a> {
+    raw: &'a [u8],
     document: Json<'a>,
     log_time: u64,
 }
@@ -153,7 +154,11 @@ impl<'a> Bundle<'a> {
         };
         let document = rule.object(raw, MAX_CUSTODY_BUNDLE, "the custody bundle")?;
         let log_time = Self::log_time(&document).map_err(|message| rule.refuse(message))?;
-        Ok(Self { document, log_time })
+        Ok(Self {
+            raw,
+            document,
+            log_time,
+        })
     }
 
     /// The log time of a bundle in its form, or what is wrong with it.
@@ -226,7 +231,9 @@ impl<'a> Bundle<'a> {
                 }
             }
         }
-        let mut copy = self.document.to_value();
+        // Read once more, for a copy that is changed.
+        let text = std::str::from_utf8(self.raw).ok()?;
+        let mut copy = parse(text, LoneSurrogate::Replace)?.into_value();
         let signature = copy.get_mut("messageSignature")?.as_object_mut()?;
         let digest = json!({ "algorithm": "SHA2_256", "digest": to_base64(&own) });
         signature.insert("messageDigest".to_owned(), digest);

@@ -394,10 +394,11 @@ impl fmt::Debug for UnsealedBatch {
 /// key's private seed in the clear: whoever has the file can read the answers, and
 /// without it nobody can. On Linux and macOS the library makes both files with mode
 /// 0600, for their owner alone. Windows does not keep that mode, so keep them there in
-/// a folder that only you can read. A call or a process that is broken off can leave a
-/// temporary file beside the two, whose name begins with a dot and ends with `.tmp`: it
-/// can hold all that the job file holds, the seed too. Let one program at a time work
-/// on a job file: nothing locks it.
+/// a folder that only you can read. An interrupted write or a failed cleanup can leave
+/// temporary files in the job's folder, even if the job file never got its name. When you
+/// clear the seed of a job file `orders.sealed.json`, look for every file like
+/// `.orders.sealed.json.<hex>.tmp`: each can hold all that the job file holds, the seed
+/// too. Let one program at a time work on a job file: nothing locks it.
 ///
 /// Save finished results before the time for reading ends: it is 28 days from the
 /// signed summary's `ended_at`, or 25 for a Pool order.
@@ -434,10 +435,10 @@ impl Batches {
     /// **A [`NewSealedBatch`]** needs a job file that does not exist yet. The library gets
     /// the sealing key and checks it, seals, writes the job file and the sealed body beside
     /// it (its name with `.body`), sends the create, checks the signed receipt, marks the
-    /// job file accepted and removes the stored body. If a check of the key fails (the kind
-    /// [`SealedBatchErrorKind::SealingKey`]), nothing is sealed, neither file is published,
-    /// and no batch is sent. An empty file under a private name can stay when it cannot be
-    /// removed.
+    /// job file accepted, and then removes the stored body if it can. If a check of the key
+    /// fails (the kind [`SealedBatchErrorKind::SealingKey`]), nothing is sealed, neither file
+    /// is published, and no batch is sent. An empty file under a private name can stay when
+    /// it cannot be removed.
     ///
     /// This needs the crate's feature `sealed-batches`, which brings the packages that check
     /// the Sigstore signature of the custody list. Without it the call ends before anything

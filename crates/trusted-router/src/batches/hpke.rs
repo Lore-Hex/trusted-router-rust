@@ -208,10 +208,11 @@ pub(super) struct Sender {
 impl Sender {
     /// Encapsulates to the recipient with fresh randomness.
     pub(super) fn begin(recipient: &[u8], info: &[u8]) -> Result<Self, Refused> {
-        #[cfg(test)]
-        super::tests::hpke::begun(recipient);
         let randomness = Private::random()?;
-        Self::from_randomness(&randomness, recipient, info)
+        let sender = Self::from_randomness(&randomness, recipient, info)?;
+        #[cfg(test)]
+        super::tests::hpke::begun(recipient, &sender.enc);
+        Ok(sender)
     }
 
     /// For the published vectors, which give the sender's randomness.
@@ -254,6 +255,8 @@ impl Sender {
 
     /// Seals the next message. After one that failed there is no next.
     pub(super) fn seal(&mut self, aad: &[u8], plaintext: &[u8]) -> Result<Vec<u8>, Refused> {
+        #[cfg(test)]
+        super::tests::hpke::seals(&self.enc);
         let sequence = self.next.take().ok_or(Refused)?;
         let nonce = message_nonce(&self.base_nonce, sequence)?;
         let mut sealed = Vec::with_capacity(plaintext.len().saturating_add(TAG));

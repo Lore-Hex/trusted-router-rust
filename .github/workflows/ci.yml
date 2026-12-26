@@ -35,6 +35,8 @@ jobs:
         run: |
           cargo clippy -p trusted-router --all-targets -- -D warnings
           cargo test -p trusted-router --lib batches
+          # The blocking client is a feature too.
+          cargo clippy -p trusted-router --all-targets --no-default-features -- -D warnings
       # The shared evidence for a sealing key is of 28 January 2027, and Sigstore's own
       # packages go by the system's clock. Here it is after that day.
       - name: Test with Sigstore's packages on a later day

@@ -17,6 +17,7 @@ use serde_json::Value;
 use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::future::Future as _;
+use std::path::Path;
 use std::pin::pin;
 use std::sync::Arc;
 use std::task::Poll;
@@ -576,6 +577,22 @@ async fn a_fetch_checks_the_certificate_by_its_own_authorities_and_the_hosts_nam
             (expected.clone(), usize::from(expected.is_some()))
         );
     }
+}
+
+/// Where nothing else is compiled in, the two settings change nothing that a test could see.
+/// So this looks for them in the source, in their order: the first turns off every source of
+/// authorities, and the second the compiled-in one on again.
+#[test]
+fn the_connections_ask_for_the_compiled_in_authorities_alone() {
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/batches/trust.rs");
+    let source = std::fs::read_to_string(source).unwrap();
+    let (_, builder) = source.split_once("pub(super) fn connections()").unwrap();
+    let (builder, _) = builder.split_once("\n}").unwrap();
+    let lines = builder.lines().map(str::trim);
+    let calls: String = lines.filter(|line| !line.starts_with("//")).collect();
+    let both = ".tls_built_in_root_certs(false).tls_built_in_webpki_certs(true)";
+    assert_eq!(calls.matches(".tls_").count(), 2, "{calls}");
+    assert!(calls.contains(both), "{calls}");
 }
 
 #[tokio::test]

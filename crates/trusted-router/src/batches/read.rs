@@ -100,7 +100,8 @@ pub struct SealedBatchResult {
     pub run: String,
     /// The answer as it opened, always whole. `custom_id`, `response` and `error` are read
     /// from it. The library cannot read it when it is no JSON, when more than 127 of its
-    /// arrays and objects are in one another, or when it has more than 32,000,000 values.
+    /// arrays and objects are in one another, or when it has more than 16,000,000 values,
+    /// where an object counts as 21.
     pub plaintext: Vec<u8>,
 }
 
@@ -495,10 +496,13 @@ fn opened(
 ) -> Sealed<SealedBatchResult> {
     let plaintext = open_answer(answer, view, shared)?;
     let text = std::str::from_utf8(&plaintext).ok();
-    let item = text.and_then(parse_opened);
-    let member = |name: &str| item.as_ref().and_then(|item| item.member(name));
-    let custom_id = member("custom_id").and_then(Json::text).map(str::to_owned);
-    let value = |name: &str| member(name).map(Json::to_value).unwrap_or_default();
+    let mut item = text.and_then(parse_opened);
+    let mut take = |name: &str| item.as_mut().and_then(|item| item.take(name));
+    let custom_id = match take("custom_id") {
+        Some(Json::Text(custom_id)) => Some(custom_id.into_owned()),
+        _ => None,
+    };
+    let mut value = |name: &str| take(name).map(Json::into_value).unwrap_or_default();
     let (response, error) = (value("response"), value("error"));
     Ok(SealedBatchResult {
         index: usize::try_from(answer.index).unwrap_or(usize::MAX),
@@ -532,7 +536,7 @@ fn settled(
     body: &[u8],
     state: &mut SealedBatchState,
 ) -> Sealed<Found> {
-    let document = read_answer(body, None, "read answer")?;
+    let mut document = read_answer(body, None, "read answer")?;
     let mut summary = None;
     let mut receipt_verified = false;
     let job = if document.member("final").is_some() {
@@ -556,9 +560,10 @@ fn settled(
         Some(summary) => Some(summary.status.as_str()),
         None => document.member("status").and_then(Json::text),
     };
-    let counts = document.member("request_counts").map(Json::to_value);
+    let status = status.map(str::to_owned);
+    let counts = document.take("request_counts").map(Json::into_value);
     Ok(Found {
-        status: status.map(str::to_owned),
+        status,
         request_counts: counts.filter(|counts| !counts.is_null()),
         summary,
         receipt_verified,

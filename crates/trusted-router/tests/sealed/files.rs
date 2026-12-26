@@ -395,7 +395,8 @@ fn a_new_file_has_only_a_private_name_until_it_is_whole_and_synced() {
         Some(Path::new("shown"))
     );
     created.publish().unwrap();
-    assert_eq!(*steps.lock().unwrap(), [Step::Sync, Step::Link]);
+    let taken = [Step::Sync, Step::Link, Step::Remove];
+    assert_eq!(*steps.lock().unwrap(), taken);
     assert_eq!(
         (folder.names(), folder.text("orders")),
         (vec!["orders".into()], "whole".into())
