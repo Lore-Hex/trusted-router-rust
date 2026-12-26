@@ -14,7 +14,7 @@ use super::recipient::Opener;
 use super::reply::epoch_signed;
 
 /// One batch as the client holds it.
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq)]
 pub(super) struct BatchView {
     pub(super) batch_id: String,
     pub(super) header: Header,

@@ -142,8 +142,8 @@ fn a_number_is_read_by_its_value_or_by_its_spelling() {
         ("1", Some(1), Some(1)),
         ("0", Some(0), Some(0)),
         ("-0", Some(0), Some(0)),
-        ("-7", None, None),
-        ("9007199254740992", Some(MAX_INTEGER), Some(MAX_INTEGER)),
+        ("-7", None, Some(-7)),
+        ("9007199254740992", Some(MAX_INTEGER), Some(1 << 53)),
         // Its binary64 value is 2^53, as every parser of numbers has it.
         ("9007199254740993", Some(MAX_INTEGER), None),
         ("9007199254740994", None, None),

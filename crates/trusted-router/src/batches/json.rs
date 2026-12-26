@@ -132,15 +132,10 @@ impl<'a> Json<'a> {
         Some(whole)
     }
 
-    /// A number that is spelled as an integer, from 0 to 2^53.
-    pub(super) fn integer(&self) -> Option<u64> {
+    /// A number that is spelled as an integer and is at most 2^53.
+    pub(super) fn integer(&self) -> Option<i64> {
         match self {
-            Self::Number(spelled) if !spelled.contains(['.', 'e', 'E']) => {
-                let digits = spelled.strip_prefix('-').unwrap_or(spelled);
-                let value = digits.parse::<u64>().ok()?;
-                let signed = digits.len() != spelled.len();
-                (value <= MAX_INTEGER && (value == 0 || !signed)).then_some(value)
-            }
+            Self::Number(spelled) => spelled.parse().ok().filter(|value| *value <= 1 << 53),
             _ => None,
         }
     }

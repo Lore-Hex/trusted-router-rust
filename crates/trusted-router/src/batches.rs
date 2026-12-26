@@ -1,8 +1,11 @@
 //! Batches of requests, sealed on this machine by default.
 
+mod document;
 mod error;
+mod files;
 mod frame;
 mod hpke;
+mod job;
 mod json;
 mod objects;
 mod recipient;

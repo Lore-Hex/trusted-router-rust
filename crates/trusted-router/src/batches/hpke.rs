@@ -34,12 +34,10 @@ impl<const N: usize> Private<N> {
     pub(super) fn new(bytes: [u8; N]) -> Self {
         Self(Zeroizing::new(bytes))
     }
-}
 
-impl Private<32> {
     /// New bytes from the system's random numbers.
     pub(super) fn random() -> Result<Self, Refused> {
-        let mut bytes = Self::new([0; 32]);
+        let mut bytes = Self::new([0; N]);
         SystemRandom::new()
             .fill(&mut *bytes.0)
             .map_err(|_| Refused)?;
@@ -101,6 +99,11 @@ impl PrivateHalf {
     #[cfg(test)]
     pub(super) fn bytes(&self) -> &[u8; 32] {
         &self.0
+    }
+
+    #[cfg(test)]
+    pub(super) fn from_bytes(bytes: [u8; 32]) -> Self {
+        Self(Private::new(bytes))
     }
 
     pub(super) fn public(&self) -> [u8; 32] {

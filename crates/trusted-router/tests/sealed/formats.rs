@@ -2,7 +2,7 @@
 //! right but for one thing. The shared vectors give whole objects, and do not
 //! reach every rule alone.
 
-use super::support::{b64, epoch_id, list, now, text, to_b64, vectors, X25519};
+use super::support::{b64, epoch_id, list, now, text, to_b64, vectors, KeyStore, X25519};
 use crate::batches::error::{Sealed, SealedBatchError, SealedBatchErrorKind};
 use crate::batches::frame::{
     answer_message, batch_id, check_batch_id, check_hex, check_text, from_base64, from_hex, hex,
@@ -16,7 +16,7 @@ use crate::batches::objects::{
     read_answer, read_one_spelling, rebuild, refusal_from_answer, returned_answer, FinalSummary,
     Kept, OneSpelling, ReturnedAnswer, SealBlock, SealedDetail, SignedRefusal, REFUSAL_REASONS,
 };
-use crate::batches::recipient::{DecapsulateFuture, ExternalResultKey, Opener};
+use crate::batches::recipient::Opener;
 use crate::batches::reply::{
     epoch_signed, verify_batch_object, verify_create_reply, verify_stored_receipt,
     verify_stored_refusal, CreateReply,
@@ -963,30 +963,6 @@ fn only_answers_that_can_carry_evidence_are_read_for_it() {
 
 // --- a key that is kept elsewhere ------------------------------------------------------------------------
 
-struct KeyStore {
-    private: Option<PrivateHalf>,
-}
-
-impl ExternalResultKey for KeyStore {
-    fn suite(&self) -> &'static str {
-        X25519
-    }
-    fn public_key(&self) -> &[u8] {
-        &[]
-    }
-    fn name(&self) -> &'static str {
-        "unit"
-    }
-    fn decapsulate<'a>(&'a self, enc: &'a [u8]) -> DecapsulateFuture<'a> {
-        Box::pin(async move {
-            match &self.private {
-                Some(private) => Ok(*private.decapsulate(enc).map_err(|_| "refused")?),
-                None => Err("the key store is offline".into()),
-            }
-        })
-    }
-}
-
 #[test]
 fn a_key_that_is_kept_elsewhere_opens_as_the_seed_does_and_its_error_goes_on() {
     let file = vectors("answers.json");
@@ -998,20 +974,15 @@ fn a_key_that_is_kept_elsewhere_opens_as_the_seed_does_and_its_error_goes_on() {
     let answer: Value = serde_json::from_str(text(&case["answers"][0]["returned_json"])).unwrap();
     let info = super::support::unhex(&case["answers"][0]["info_hex"]);
     let (enc, ciphertext) = (b64(&answer["enc"]), b64(&answer["ciphertext"]));
-    let open = |private: Option<PrivateHalf>, info: &[u8]| {
-        let opener = Opener::External(Arc::new(KeyStore { private }));
-        now(opener.open(&enc, info, &ciphertext))
+    let open = |store: KeyStore, info: &[u8]| {
+        now(Opener::External(Arc::new(store)).open(&enc, info, &ciphertext))
     };
-    let opened = open(Some(PrivateHalf::from_seed(&seed)), &info).unwrap();
+    let of = |seed: &[u8; 32]| KeyStore::new(PrivateHalf::from_seed(seed));
+    let opened = open(of(&seed), &info).unwrap();
     assert_eq!(opened, text(&case["answers"][0]["plaintext"]).as_bytes());
-    let another = open(Some(PrivateHalf::from_seed(&[1; 32])), &info);
-    refuses("hpke_open", another, "");
-    refuses(
-        "hpke_open",
-        open(Some(PrivateHalf::from_seed(&seed)), b"another"),
-        "",
-    );
-    let error = open(None, &info).unwrap_err();
+    refuses("hpke_open", open(of(&[1; 32]), &info), "");
+    refuses("hpke_open", open(of(&seed), b"another"), "");
+    let error = open(of(&seed).offline(), &info).unwrap_err();
     assert_eq!(
         (error.kind(), error.reason()),
         (SealedBatchErrorKind::ResultKey, "result_key_failed")

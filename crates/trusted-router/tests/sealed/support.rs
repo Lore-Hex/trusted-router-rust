@@ -3,7 +3,7 @@
 //! the inventory of the cases that a test runs.
 
 use crate::batches::hpke::PrivateHalf;
-use crate::batches::recipient::Opener;
+use crate::batches::recipient::{DecapsulateFuture, ExternalResultKey, Opener};
 use crate::batches::results::BatchView;
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
@@ -112,6 +112,52 @@ pub(super) fn opener_of(result_key: &Value) -> Option<Opener> {
         let seed = unhex32(&result_key["seed_hex"]);
         Opener::Seed(PrivateHalf::from_seed(&seed))
     })
+}
+
+/// A result key that is kept elsewhere.
+pub(super) struct KeyStore {
+    pub(super) suite: &'static str,
+    pub(super) public: Vec<u8>,
+    pub(super) name: String,
+    private: Option<PrivateHalf>,
+}
+
+impl KeyStore {
+    pub(super) fn new(private: PrivateHalf) -> Self {
+        Self {
+            suite: X25519,
+            public: private.public().to_vec(),
+            name: "unit".to_owned(),
+            private: Some(private),
+        }
+    }
+
+    pub(super) fn offline(self) -> Self {
+        Self {
+            private: None,
+            ..self
+        }
+    }
+}
+
+impl ExternalResultKey for KeyStore {
+    fn suite(&self) -> &str {
+        self.suite
+    }
+    fn public_key(&self) -> &[u8] {
+        &self.public
+    }
+    fn name(&self) -> &str {
+        &self.name
+    }
+    fn decapsulate<'a>(&'a self, enc: &'a [u8]) -> DecapsulateFuture<'a> {
+        Box::pin(async move {
+            match &self.private {
+                Some(private) => Ok(*private.decapsulate(enc).map_err(|_| "refused")?),
+                None => Err("the key store is offline".into()),
+            }
+        })
+    }
 }
 
 /// Numbers that look random and are the same in every run.

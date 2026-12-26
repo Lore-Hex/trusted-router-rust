@@ -30,9 +30,9 @@ pub enum SealedBatchErrorKind {
     /// A job file that is not in its form or does not hold together, or a file
     /// of the job that is not what it has to be.
     JobFile,
-    /// The file system refused what a job file or its body needs. The system's
-    /// own error is the source of this one.
-    FileSystem,
+    /// The system refused something that the call needs, a file of the job most of
+    /// all. Its own error is the source of this one.
+    System,
     /// A sealed create that did not end accepted. [`SealedBatchError::outcome`]
     /// says what is known of the batch.
     Create,
@@ -175,7 +175,7 @@ struct Details {
     check: Option<u8>,
     step: Option<u8>,
     outcome: Option<SealedBatchOutcome>,
-    job_file: Option<PathBuf>,
+    path: Option<PathBuf>,
     status_code: Option<u16>,
     param: Option<String>,
     refusal_reason: Option<String>,
@@ -246,9 +246,11 @@ impl SealedBatchError {
         self.details.refusal_reason.as_deref()
     }
 
-    /// The job file that the error is about. After a create it stays where it is.
-    pub fn job_file(&self) -> Option<&Path> {
-        self.details.job_file.as_deref()
+    /// The file that the error is about: the job file, as the call named it, or for
+    /// a few errors the stored body beside it. After a create both stay where they
+    /// are.
+    pub fn path(&self) -> Option<&Path> {
+        self.details.path.as_deref()
     }
 
     /// The HTTP status of the answer that ended the call.
@@ -319,6 +321,40 @@ impl SealedBatchError {
         error
     }
 
+    /// A rule of the sealing key's check, by its step.
+    pub(super) fn sealing_key(step: u8, reason: &'static str, message: &str) -> Self {
+        let message = format!("sealing key check {step} refused ({reason}): {message}");
+        let mut error = Self::new(SealedBatchErrorKind::SealingKey, reason, message);
+        error.details.step = Some(step);
+        error
+    }
+
+    /// Something about the job file or the stored body.
+    pub(super) fn job_file(
+        reason: impl Into<Cow<'static, str>>,
+        message: impl Into<String>,
+        path: Option<&Path>,
+    ) -> Self {
+        let error = Self::new(SealedBatchErrorKind::JobFile, reason, message);
+        match path {
+            Some(path) => error.with_path(path),
+            None => error,
+        }
+    }
+
+    /// What the system refused, with its own error.
+    pub(super) fn system(what: &str, source: std::io::Error) -> Self {
+        let message = format!("{what}: {source}");
+        let mut error = Self::new(SealedBatchErrorKind::System, "system_error", message);
+        error.details.source = Some(Box::new(source));
+        error
+    }
+
+    pub(super) fn with_path(mut self, path: &Path) -> Self {
+        self.details.path = Some(path.to_owned());
+        self
+    }
+
     pub(super) fn at_index(mut self, index: u64) -> Self {
         self.details.index = usize::try_from(index).ok();
         self
@@ -360,7 +396,7 @@ impl fmt::Debug for SealedBatchError {
             .field("index", &details.index)
             .field("param", &details.param)
             .field("refusal_reason", &details.refusal_reason)
-            .field("job_file", &details.job_file)
+            .field("path", &details.path)
             .field("status_code", &details.status_code)
             .field("proof_of_acceptance", &details.proof_of_acceptance)
             .field("replaced", &details.replaced)
