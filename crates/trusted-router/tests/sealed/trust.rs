@@ -103,7 +103,7 @@ async fn a_build_without_the_package_refuses_at_step_4_before_anything_is_fetche
     assert!(message.contains("the cargo feature `sealed-batches`"));
     let got = check.checker.check(b"no".to_vec(), NOW).await;
     refused("check", 4, "sigstore_missing", got);
-    assert!(check.hosts.told().fetched.is_empty());
+    assert_eq!(check.hosts.told().fetched.len(), 0);
     // As this build is.
     let got = trust::production().ready();
     refused("this build", 4, "sigstore_missing", got);
@@ -327,7 +327,7 @@ fn decided(check: &Check, key: &CheckedKey, times: &[u64]) -> (Sealed<&'static s
         Ok("made")
     });
     if got.is_ok() {
-        assert!(readings.borrow().is_empty());
+        assert_eq!(readings.borrow().len(), 0);
     }
     (got, made)
 }

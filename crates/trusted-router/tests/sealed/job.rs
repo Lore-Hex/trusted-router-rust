@@ -91,7 +91,7 @@ fn every_shared_job_file_is_read_or_refused_as_it_says() {
             text(&expect["writer_json"])
         };
         assert_eq!(*encode_job_file(&job), *written, "{name}");
-        assert!(job_file_bytes(&job).unwrap() == encode_job_file(&job));
+        assert_eq!(job_file_bytes(&job).unwrap(), encode_job_file(&job));
         answer_opens(&case, &job, name);
     }
     assert_eq!(unavailable, 5);
@@ -107,7 +107,7 @@ fn answer_opens(case: &Value, job: &JobFile, name: &str) {
     let opener = match &job.result_key {
         HeldKey::Seed(seed) => Opener::Seed(PrivateHalf::from_seed(seed)),
         HeldKey::External(named) => {
-            assert!(!named.is_empty());
+            assert_ne!(named, "");
             let private = PrivateHalf::from_bytes(unhex32(&case["result_key"]["private_hex"]));
             let store = KeyStore::new(private);
             assert_eq!(store.public, job.view.header.result_public);
@@ -688,7 +688,7 @@ fn changes_of_one_process_take_turns() {
                     (now.state() != SealedBatchState::Accepted).then_some(ACCEPTED)
                 });
                 let (before, after) = written.unwrap();
-                assert!(after.stage == ACCEPTED);
+                assert_eq!(after.stage, ACCEPTED);
                 changed.fetch_add(usize::from(before != ACCEPTED), Ordering::SeqCst);
             });
         }
@@ -728,7 +728,7 @@ fn a_read_waits_for_a_change_of_the_same_process_and_not_for_another_read() {
         let ends = a_read_ends(&reader, Duration::from_secs(20));
         count.fetch_add(usize::from(ends), Ordering::SeqCst);
     });
-    assert!(read_job_file(&place, None).unwrap().stage == ACCEPTED);
+    assert_eq!(read_job_file(&place, None).unwrap().stage, ACCEPTED);
     assert_eq!(ended.load(Ordering::SeqCst), 1);
 }
 

@@ -181,7 +181,7 @@ async fn the_check_of_a_saved_answer_is_the_tools() {
 fn every_set_and_every_case_is_run() {
     let seen = Seen::default();
     for set in ["create_dry_run", "results.cases", "verify.cases"] {
-        assert!(!seen.cases(FILE, set).is_empty());
+        assert_ne!(seen.cases(FILE, set).len(), 0, "{set}");
     }
     seen.is_whole(FILE);
     let tool = vectors(FILE);

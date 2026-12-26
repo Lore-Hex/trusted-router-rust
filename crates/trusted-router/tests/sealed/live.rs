@@ -126,7 +126,7 @@ async fn a_client_without_a_key_sends_the_credentials_that_it_has() {
     let settings = |builder: ClientBuilder| builder.api_key("").header("x-api-key", "unit");
     let (_, sent) = exchange(http(200, "", b"{}"), &read(), settings).await;
     assert_eq!(sent[0].all("x-api-key"), ["unit"]);
-    assert!(sent[0].all("authorization").is_empty());
+    assert_eq!(sent[0].all("authorization"), Vec::<&str>::new());
 }
 
 #[tokio::test]
@@ -227,7 +227,7 @@ async fn an_answer_is_read_no_further_than_it_is_of_use() {
     // Of a sealing key's answer that is no key only the status is of use.
     let answer = http(503, "retry-after: 7\r\n", &long);
     let (reply, _) = exchange(answer, &Request::SealingKey, |builder| builder).await;
-    assert!(reply.unwrap().body.is_empty());
+    assert_eq!(reply.unwrap().body.len(), 0);
 }
 
 #[tokio::test]
@@ -279,7 +279,7 @@ async fn an_http_client_of_the_callers_takes_no_part_in_it() {
         let answer = http(200, "", b"{}");
         let (reply, sent) = exchange(answer, &request, |builder| builder.http_client(own)).await;
         assert_eq!(reply.unwrap().status, 200);
-        assert!(sent[0].all("x-of-the-caller").is_empty());
+        assert_eq!(sent[0].all("x-of-the-caller"), Vec::<&str>::new());
     }
 }
 

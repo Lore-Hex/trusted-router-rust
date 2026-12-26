@@ -363,7 +363,7 @@ fn a_file_that_cannot_be_synced_is_not_published() {
     folder.fails(Step::Sync, libc::EIO);
     let error = write_new(&folder.file("orders"), "whole").unwrap_err();
     assert_eq!(error.kind(), SealedBatchErrorKind::System);
-    assert!(folder.names().is_empty());
+    assert_eq!(folder.names(), Vec::<String>::new());
 }
 
 #[cfg(unix)]
@@ -497,7 +497,7 @@ fn cleanup_removes_the_checked_file_and_only_that_one() {
         FileInfo::at(&file).unwrap()
     };
     remove_checked_file(&file, &checked()).unwrap();
-    assert!(folder.names().is_empty());
+    assert_eq!(folder.names(), Vec::<String>::new());
 
     // It was written since the look at it: nothing is moved.
     let before = checked();
