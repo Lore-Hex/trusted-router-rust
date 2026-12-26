@@ -122,6 +122,11 @@ assert_eq!(tool["type"], "trustedrouter:advisor");
 Named orchestration models, including Socrates, Prometheus, Zeus, and Athena,
 are ordinary model IDs and do not require SDK-specific methods.
 
+## Batches
+
+This SDK has no calls for batches. The Python, JavaScript and Go SDKs create and
+read encrypted batches: see [the batch guide](https://trustedrouter.com/docs/batch).
+
 ## Two API planes
 
 The client deliberately separates:

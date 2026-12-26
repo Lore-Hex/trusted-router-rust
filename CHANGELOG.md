@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.5.3
+
+- The README and `PARITY.md` say that this SDK has no calls for batches, and that
+  the Python, JavaScript and Go SDKs create and read encrypted ones. The code is
+  the same as in 0.5.2.
+
 ## 0.5.2
 
 - Support the `verified` privacy floor with data collection denied. The existing `confidential` spelling remains available.

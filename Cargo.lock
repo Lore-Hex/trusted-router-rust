@@ -1562,7 +1562,7 @@ dependencies = [
 
 [[package]]
 name = "trusted-router"
-version = "0.5.2"
+version = "0.5.3"
 dependencies = [
  "async-stream",
  "base64",
@@ -1591,7 +1591,7 @@ dependencies = [
 
 [[package]]
 name = "trusted-router-ffi"
-version = "0.5.2"
+version = "0.5.3"
 dependencies = [
  "http",
  "serde_json",
