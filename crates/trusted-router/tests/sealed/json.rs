@@ -262,19 +262,19 @@ fn what_a_text_may_cost_is_bounded() {
         ("[]", 1),
         ("{}", 21),
         ("[0,[true,\"a\"]]", 5),
-        ("{\"a\":{\"b\":null},\"c\":[]}", 44),
-        ("{\"a\":0,\"a\":0}", 23),
+        ("{\"a\":{\"b\":null},\"c\":[]}", 47),
+        ("{\"a\":0,\"a\":0}", 25),
     ] {
         let within = |cost| parse_within(text, LoneSurrogate::Refuse, cost).is_some();
         assert!(within(cost) && !within(cost - 1), "{text}");
     }
     // As the README has them.
-    assert_eq!((MAX_COST, MAX_OPENED_COST), (2_000_000, 16_000_000));
-    // The list costs 1, each object with its member 22, and the number after them 1.
-    let within = format!("[{}0]", r#"{"":0},"#.repeat(90_909));
-    let over = within.replacen('[', "[0,", 1);
-    assert!(read(&within).is_some() && read(&over).is_none());
-    assert!(parse_opened(&over).is_some());
+    assert_eq!((MAX_COST, MAX_OPENED_COST), (4_000_000, 16_000_000));
+    // The list costs 1, each object 21 and each member 2: 4,000,000 with 139 in the last one.
+    let objects = r#"{"":0},"#.repeat(173_900);
+    let with = |members: usize| format!("[{objects}{{{}}}]", vec![r#""":0"#; members].join(","));
+    assert!(read(&with(139)).is_some() && read(&with(140)).is_none());
+    assert!(parse_opened(&with(140)).is_some());
 }
 
 /// A read of as many answers as a batch can have, and some 700 embeddings of 3,072 numbers
@@ -294,7 +294,8 @@ fn the_largest_read_and_a_long_list_of_numbers_have_room() {
         let json = json.unwrap();
         json.member(name).and_then(Json::list).unwrap().len()
     };
-    assert_eq!(entries(read(&finished), "results"), 50_000);
+    let finished = parse_within(&finished, LoneSurrogate::Refuse, 1_551_000);
+    assert_eq!(entries(finished, "results"), 50_000);
     assert_eq!(entries(parse_opened(&embeddings), "response"), 700 * 3_072);
 }
 

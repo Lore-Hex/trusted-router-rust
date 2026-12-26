@@ -101,7 +101,7 @@ pub struct SealedBatchResult {
     /// The answer as it opened, always whole. `custom_id`, `response` and `error` are read
     /// from it. The library cannot read it when it is no JSON, when more than 127 of its
     /// arrays and objects are in one another, or when it has more than 16,000,000 values,
-    /// where an object counts as 21.
+    /// where an object counts as 21 and each member's name as 1.
     pub plaintext: Vec<u8>,
 }
 

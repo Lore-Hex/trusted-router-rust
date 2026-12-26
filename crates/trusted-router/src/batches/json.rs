@@ -20,10 +20,11 @@ use std::mem;
 /// when a value is dropped, and it is what `serde_json` allows.
 const MAX_DEPTH: usize = 127;
 
-/// What a text may cost: 1 for each value in it, and [`OBJECT`] more for each object. That
-/// bounds the memory that it takes once it is read, which is far more than the two or three
-/// bytes that can spell a value. A read of 50,000 answers costs some 1,300,000.
-pub(super) const MAX_COST: usize = 2_000_000;
+/// What a text may cost: 1 for each value and for each member's name in it, and [`OBJECT`]
+/// more for each object. That bounds the memory that it takes once it is read, which is far
+/// more than the few bytes that can spell a value. A read of 50,000 answers costs some
+/// 1,550,000, so there is room for members that answers may get one day.
+pub(super) const MAX_COST: usize = 4_000_000;
 
 /// The same for an answer that was opened: a long list of embeddings has millions of
 /// numbers.
@@ -309,6 +310,7 @@ impl<'a> Reader<'a> {
         }
         loop {
             self.space();
+            self.pay(1)?; // for the name
             let name = self.string()?;
             self.space();
             if !self.take(b':') {

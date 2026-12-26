@@ -339,7 +339,7 @@ async fn a_summary_that_fails_its_check_is_refused_and_an_answer_beside_it_is_st
 async fn answers_that_cannot_be_read_are_refused() {
     let Given { world, job, .. } = accepted().await;
     // The counts of a small answer can be more than the library takes.
-    let most = format!(r#"{{"request_counts":[0{}]}}"#, ",{}".repeat(95_237));
+    let most = format!(r#"{{"request_counts":[0,0{}]}}"#, ",{}".repeat(190_475));
     let many = most.replacen('0', "0,0", 1);
     let bodies: [(&[u8], &str); 4] = [
         (b"no", "not_json"),
@@ -358,7 +358,7 @@ async fn answers_that_cannot_be_read_are_refused() {
     }
     world.gateway().reads(|_, _| reply(200, most));
     let counts = job.refresh().await.unwrap().request_counts.unwrap();
-    assert_eq!(list(&counts).len(), 95_238);
+    assert_eq!(list(&counts).len(), 190_477);
 }
 
 // --- the gateway says no --------------------------------------------------------------------
@@ -773,7 +773,7 @@ async fn an_answer_that_is_no_json_or_nests_too_deep_is_given_as_it_opened() {
 #[tokio::test]
 async fn an_answer_of_very_many_objects_is_given_as_it_opened() {
     let Given { world, job, batch } = accepted().await;
-    // Each costs 21, and what is around them 24, of the 16,000,000 that an answer may cost.
+    // Each costs 21, and what is around them 26, of the 16,000,000 that an answer may cost.
     let many = |objects: usize| {
         let objects = ",{}".repeat(objects);
         format!(r#"{{"custom_id":"many","response":[0{objects}]}}"#)

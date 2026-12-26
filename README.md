@@ -389,9 +389,9 @@ Encrypted batches have these limits in this client:
 - **50,000 requests and 10 MiB** in one batch at most. The 10 MiB are the sealed
   body's, which is about 7.5 MiB of requests.
 - **500 arrays and objects in one another** at most in a request. In what it reads, the
-  library takes 127 of them, and 2,000,000 values (16,000,000 in an answer that it
-  opened), where an object counts as 21. An answer with more has no `response`, `error`
-  or `custom_id`; its `plaintext` is whole.
+  library takes 127 of them, and 4,000,000 values (16,000,000 in an answer that it
+  opened), where an object counts as 21 and each member's name as 1. An answer with more
+  has no `response`, `error` or `custom_id`; its `plaintext` is whole.
 - The C interface has no calls for batches.
 
 Unsealed batches use the plain batch API, and need none of this. The library sends such
