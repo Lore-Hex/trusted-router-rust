@@ -1,5 +1,30 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- **Encrypted batches.** `Client::batches` makes, follows and opens batches that are
+  sealed on your machine: `create`, `open`, and the job's `state`, `refresh`, `wait`,
+  `results` and `verify`. Sealed batches are end-to-end encrypted. The library checks
+  the gateway's sealing key, writes the job file and the sealed body, and only then
+  sends the batch. It gives no answer before the signed summary and the whole set of
+  answers have passed their checks. Job files can be handed to the Python, JavaScript
+  and Go SDKs and taken from them.
+- **Sealed Pool orders**: `NewSealedBatch::pool` with `BatchPoolTerms`.
+- **Unsealed batches**: `Batches::create_unsealed` and `Batches::retrieve_unsealed`.
+- `BlockingClient::batches` has the same calls, with an iterator of results.
+- The feature `sealed-batches`, which is off by default. Making a new sealed batch
+  needs it, since it brings the packages that check the Sigstore signature of the
+  custody list. Every other call works without it.
+- `Error::SealedBatch` with a `SealedBatchError`, `ErrorKind::SealedBatch`, and
+  `Error::sealed_batch_error`. The C ABI's error kinds get the number 14 for it.
+
+### Changed
+
+- **Breaking:** `Error` and `ErrorKind` have a new variant. A `match` without a
+  wildcard arm needs an arm for it.
+
 ## 0.5.3
 
 - The README and `PARITY.md` say that this SDK has no calls for batches, and that

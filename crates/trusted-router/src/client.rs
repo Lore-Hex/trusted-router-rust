@@ -193,7 +193,8 @@ impl ClientBuilder {
     /// Configure [`reqwest::redirect::Policy::none`] and avoid ambient
     /// credential defaults when those guarantees are required. Credential-free
     /// SDK operations such as status metadata and OAuth exchange continue to
-    /// use a separate SDK-owned, non-redirecting transport.
+    /// use a separate SDK-owned, non-redirecting transport. So do sealed batches:
+    /// the SDK cannot see what this client sends again.
     pub fn http_client(mut self, value: reqwest::Client) -> Self {
         self.http_client = Some(value);
         self

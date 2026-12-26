@@ -2,7 +2,7 @@
 //! stand-ins for those that vouch for its key.
 
 use super::authority::Making;
-use super::files::{mode_of, Folder};
+use super::files::Folder;
 use super::gateway::{
     after, lost, ok, orders, refuse, refuse_with, reply, unknown_seal, Batch, Gateway, Known,
     Sealing, World, ENDPOINT, MODEL,
@@ -21,7 +21,9 @@ use crate::batches::job::SealedBatchState;
 use crate::batches::objects::parse_sealed_create;
 use crate::batches::recipient::{DecapsulateFuture, ExternalResultKey};
 use crate::batches::trust::Checker;
-use crate::batches::{BatchRequest, NewSealedBatch, SealedBatchJob, StoredSealedBatch};
+use crate::batches::{
+    BatchPoolTerms, BatchRequest, NewSealedBatch, SealedBatchJob, StoredSealedBatch,
+};
 use crate::Result;
 use futures_util::future::pending;
 use futures_util::TryStreamExt as _;
@@ -36,7 +38,6 @@ use std::time::Duration;
 const JOB: &str = "orders.sealed.json";
 const BODY: &str = "orders.sealed.body";
 const EIO: i32 = 5;
-const EINVAL: i32 = 22;
 
 pub(super) fn requests() -> Vec<BatchRequest> {
     let request = |order: &Value| {
@@ -150,12 +151,11 @@ async fn a_create_writes_the_job_file_and_the_body_before_it_sends_them() {
             (&json!("sealed"), &json!(BODY))
         );
         assert_eq!(fs::read_dir(&folder).unwrap().count(), 2);
-        if cfg!(unix) {
-            assert_eq!(
-                [BODY, JOB].map(|name| mode_of(&folder.join(name))),
-                [0o600; 2]
-            );
-        }
+        #[cfg(unix)]
+        assert_eq!(
+            [BODY, JOB].map(|name| super::files::mode_of(&folder.join(name))),
+            [0o600; 2]
+        );
         reply(202, gateway.opened().taken().to_string())
     });
     let job = create(&world).await.unwrap();
@@ -524,33 +524,32 @@ async fn no_form(world: &World, batch: NewSealedBatch, reason: &str) -> SealedBa
     error
 }
 
+/// A body with this many arrays and objects in one another. `json!` would write the
+/// whole value, and so take a stack that is as deep.
+fn nested(depth: usize) -> Value {
+    let mut list = Value::Array(Vec::new());
+    for _ in 2..depth {
+        list = Value::Array(vec![list]);
+    }
+    Value::Object([("a".to_owned(), list)].into_iter().collect())
+}
+
 #[tokio::test]
 async fn requests_that_cannot_be_sealed_are_named_by_their_place_and_not_quoted() {
     let of = |body: Value| BatchRequest::new("unit words", body);
     let good = || of(json!({}));
-    // `json!` would write the whole value, and so take a stack that is as deep.
-    let nested = |depth: usize| {
-        let mut list = Value::Array(Vec::new());
-        for _ in 2..depth {
-            list = Value::Array(vec![list]);
-        }
-        Value::Object([("a".to_owned(), list)].into_iter().collect())
-    };
     let object = "a body that is a JSON object";
+    let deep = "over 500 arrays and objects";
     let cases = [
         (vec![], None, "at least one request"),
         (vec![of(json!(["unit words"]))], Some(0), object),
         (vec![good(), of(json!("unit words"))], Some(1), object),
         (vec![good(), good(), of(Value::Null)], Some(2), object),
+        (vec![good(), of(nested(501))], Some(1), deep),
         (
-            vec![good(), of(nested(501))],
+            vec![good(), of(nested(501)), of(nested(502))],
             Some(1),
-            "over 500 arrays and objects",
-        ),
-        (
-            vec![of(nested(100_000)), good()],
-            Some(0),
-            "over 500 arrays and objects",
+            deep,
         ),
     ];
     for (requests, index, part) in cases {
@@ -564,20 +563,31 @@ async fn requests_that_cannot_be_sealed_are_named_by_their_place_and_not_quoted(
             "{error}"
         );
     }
-    // Whatever else is wrong with the batch, a deep one ends no process.
+    // The deepest one that goes, and one that is as wide as it likes.
     let world = World::new();
-    let deep = || [of(nested(100_000))];
+    let requests = [of(nested(500)), of(json!({ "a": vec![json!([{}]); 1000] }))];
+    let batch = NewSealedBatch::new(ENDPOINT, MODEL, requests, world.file());
+    world.client().create(batch).await.unwrap();
+}
+
+/// To write such a request, or only to drop it, takes a stack that is as deep. Whatever
+/// else is wrong with the batch, it ends no process.
+#[tokio::test]
+async fn a_request_of_any_depth_is_refused_and_ends_no_process() {
+    let deep = || [BatchRequest::new("a", nested(100_000))];
+    let world = World::new();
+    let refusal = no_form(
+        &world,
+        NewSealedBatch::new(ENDPOINT, MODEL, deep(), world.file()),
+        "invalid_request",
+    );
+    assert_eq!(refusal.await.index(), Some(0));
     let nowhere = NewSealedBatch::new(ENDPOINT, MODEL, deep(), "");
     let error = refused(world.client().create(nowhere).await);
     assert_eq!(error.reason(), "job_file_invalid");
     let unowned = NewSealedBatch::new(ENDPOINT, MODEL, deep(), world.file());
     let error = refused(world.client_with(None).create(unowned).await);
     assert_eq!(error.reason(), "api_key_missing");
-    // The deepest one that goes, and one that is as wide as it likes.
-    let world = World::new();
-    let requests = [of(nested(500)), of(json!({ "a": vec![json!([{}]); 1000] }))];
-    let batch = NewSealedBatch::new(ENDPOINT, MODEL, requests, world.file());
-    world.client().create(batch).await.unwrap();
 }
 
 #[tokio::test]
@@ -640,6 +650,27 @@ async fn an_endpoint_a_model_or_terms_without_their_form_are_refused() {
     ] {
         no_form(&world, of(endpoint, model), "invalid_value").await;
     }
+}
+
+/// So a wrong name or price is said as such, and sends nobody to look for a free file.
+#[tokio::test]
+async fn the_form_of_a_batch_is_looked_at_before_its_files_are() {
+    let world = World::new();
+    fs::write(world.file(), "mine").unwrap();
+    let of = |endpoint: &str, model: &str| {
+        NewSealedBatch::new(endpoint, model, requests(), world.file())
+    };
+    let priceless = BatchPoolTerms::new("", "4h").on_deadline("cancel");
+    for batch in [
+        of("", MODEL),
+        of(ENDPOINT, ""),
+        of(ENDPOINT, MODEL).pool(priceless),
+    ] {
+        let result = world.client().create(batch).await;
+        no(result, SealedBatchErrorKind::Format, "invalid_value");
+    }
+    let result = create(&world).await;
+    no(result, SealedBatchErrorKind::JobFile, "job_file_exists");
 }
 
 #[tokio::test]
@@ -913,10 +944,14 @@ async fn a_batch_is_not_sent_while_its_folder_cannot_be_synced_and_the_job_stays
 
 #[tokio::test]
 async fn a_create_goes_on_where_the_system_cannot_sync_a_folder_and_once_an_answer_has_come() {
-    let world = World::new();
-    folder_fails(&world, EINVAL, |_| true);
-    create(&world).await.unwrap();
-    accepted(&world);
+    #[cfg(unix)]
+    {
+        const EINVAL: i32 = 22;
+        let world = World::new();
+        folder_fails(&world, EINVAL, |_| true);
+        create(&world).await.unwrap();
+        accepted(&world);
+    }
     let world = World::new();
     let gateway = world.shared_gateway();
     world.folder.meanwhile(move |step, _| {
@@ -932,13 +967,15 @@ async fn a_create_goes_on_where_the_system_cannot_sync_a_folder_and_once_an_answ
 #[tokio::test]
 async fn nothing_is_sent_when_a_file_changed_after_it_was_written() {
     type Change = fn(&Path);
-    let cases: [(&str, &str, Change); 4] = [
+    let cases: &[(&str, &str, Change)] = &[
         ("body_missing", BODY, |folder| {
             fs::remove_file(folder.join(BODY)).unwrap();
         }),
         ("body_mismatch", BODY, |folder| {
             fs::write(folder.join(BODY), "{}").unwrap();
         }),
+        // The same bytes in another file.
+        #[cfg(unix)]
         ("body_changed", BODY, |folder| {
             let other = folder.join("other");
             fs::write(&other, fs::read(folder.join(BODY)).unwrap()).unwrap();
@@ -948,7 +985,7 @@ async fn nothing_is_sent_when_a_file_changed_after_it_was_written() {
             fs::write(folder.join(JOB), "{}").unwrap();
         }),
     ];
-    for (reason, name, change) in cases {
+    for &(reason, name, change) in cases {
         let world = World::new();
         let folder = world.folder.path().to_owned();
         world.folder.meanwhile(move |step, _| {
@@ -1611,6 +1648,16 @@ async fn a_400_over_its_limit_is_not_read_for_a_code() {
         Some(400),
         part,
     );
+    // One that has just this length is read.
+    let world = World::new();
+    let code = "sealed_model_unavailable";
+    let long = |length| refuse_with(400, code, json!({ "note": "x".repeat(length) }));
+    let rest = 16_438 - long(0).unwrap().body.len();
+    let reply = long(rest);
+    assert_eq!(reply.as_ref().unwrap().body.len(), 16_438);
+    world.gateway().creates(|_| reply);
+    let (result, stopped) = (create(&world).await, SealedBatchOutcome::Stopped);
+    ended(result, stopped, code, Some(400), code);
 }
 
 #[tokio::test]
@@ -1952,7 +1999,6 @@ async fn the_body_stays_when_the_job_file_does_not_say_accepted_right_before_it_
 
 #[tokio::test]
 async fn a_file_that_took_the_bodys_name_while_the_job_was_accepted_stays() {
-    // Something else, before the acceptance is written.
     let world = World::new();
     let body = world.body();
     world.gateway().stores(move |batch| {
@@ -1964,7 +2010,13 @@ async fn a_file_that_took_the_bodys_name_while_the_job_was_accepted_stays() {
         (world.folder.names(), world.folder.text(BODY)),
         (vec![BODY.to_owned(), JOB.to_owned()], "mine".to_owned())
     );
-    // The same bytes in another file, after it.
+}
+
+/// Where the system numbers its files, the one that took the name is told apart even with
+/// the same bytes.
+#[cfg(unix)]
+#[tokio::test]
+async fn another_file_with_the_same_bytes_at_the_bodys_name_stays_too() {
     let world = World::new();
     let (body, folder) = (world.body(), world.folder.path().to_owned());
     world.gateway().stores(move |batch| {

@@ -9,6 +9,7 @@
 
 mod attestation;
 mod batches;
+#[cfg(feature = "blocking")]
 mod blocking;
 mod client;
 mod constants;
@@ -36,7 +37,9 @@ pub use batches::{
     SealedBatchUsage, StoredSealedBatch, UnsealedBatch,
 };
 #[cfg(feature = "blocking")]
-pub use blocking::BlockingClient;
+pub use blocking::{
+    BlockingBatches, BlockingClient, BlockingSealedBatchJob, BlockingSealedBatchResults,
+};
 pub use client::{CallOptions, Client, ClientBuilder, Plane};
 pub use constants::*;
 pub use error::{ApiError, Error, ErrorKind, Result};

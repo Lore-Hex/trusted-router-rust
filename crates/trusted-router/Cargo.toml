@@ -4,7 +4,7 @@ description = "Official Rust SDK for TrustedRouter"
 keywords = ["ai", "llm", "openai", "api", "attestation"]
 categories = ["api-bindings", "web-programming::http-client"]
 # Only library/build sources and consumer documentation belong in the archive.
-include = ["src/**", "build.rs", "LICENSE", "README.md"]
+include = ["src/**", "build.rs", "LICENSE", "/README.md"]
 documentation = "https://docs.rs/trusted-router"
 readme = "README.md"
 version.workspace = true

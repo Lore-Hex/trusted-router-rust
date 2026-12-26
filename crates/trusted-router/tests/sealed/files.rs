@@ -3,8 +3,8 @@
 
 use crate::batches::error::{SealedBatchError, SealedBatchErrorKind};
 use crate::batches::files::{
-    body_name, holds, name_of, read_regular_file, remove_checked_file, sync_folder, taken,
-    whole_path, FileInfo, FileRead, JobPlace, NewFile, Step,
+    body_name, holds, name_of, read_regular_file, remove_checked_file, taken, whole_path, FileInfo,
+    FileRead, JobPlace, NewFile, Step,
 };
 use crate::batches::frame::hex;
 use crate::batches::hpke::Private;
@@ -15,6 +15,14 @@ use std::sync::{Arc, LazyLock, Mutex};
 use std::{env, fs, io};
 
 type Meanwhile = Arc<dyn Fn(Step, &Path) -> io::Result<()> + Send + Sync>;
+
+/// What another program writes at a name, where "checked" stood. Where the system gives
+/// no number of a file, the size has to tell the two apart: they can have one time.
+const ARRIVED: &str = if cfg!(unix) {
+    "arrived"
+} else {
+    "arrived later"
+};
 
 /// What happens at the steps of the library's file work, by the folder of the
 /// file: each test has a folder of its own.
@@ -77,6 +85,7 @@ impl Folder {
     }
 
     /// The step fails with this error of the system, every time.
+    #[cfg(unix)]
     pub(super) fn fails(&self, fails: Step, code: i32) {
         self.meanwhile(move |step, _| {
             if step == fails {
@@ -360,6 +369,7 @@ fn a_file_that_cannot_be_synced_is_not_published() {
 #[cfg(unix)]
 #[test]
 fn a_folder_is_synced_where_the_system_can_and_any_other_failure_is_handed_on() {
+    use crate::batches::files::sync_folder;
     let folder = Folder::new();
     let file = folder.file("orders");
     let synced = folder.before(Step::SyncFolder, 0, |_| ());
@@ -417,7 +427,7 @@ fn a_file_that_is_exchanged_or_written_while_it_is_read_is_not_read() {
     fs::write(&file, "12345").unwrap();
     // Another file takes the name between the look at it and the open, and stays.
     let other = folder.file("other");
-    fs::write(&other, "67890").unwrap();
+    fs::write(&other, if cfg!(unix) { "67890" } else { "678901" }).unwrap();
     folder.before(Step::Open, 1, move |file| fs::rename(&other, file).unwrap());
     assert_eq!([way(&file, 100), way(&file, 100)], ["unfit", "read"]);
     // The file changes while it is read.
@@ -503,12 +513,12 @@ fn cleanup_removes_the_checked_file_and_only_that_one() {
     let info = checked();
     folder.before(Step::Rename, 1, |file| {
         fs::remove_file(file).unwrap();
-        fs::write(file, "arrived").unwrap();
+        fs::write(file, ARRIVED).unwrap();
     });
     remove_checked_file(&file, &info).unwrap();
     assert_eq!(
         (folder.text("orders.body"), folder.names()),
-        ("arrived".into(), vec!["orders.body".into()])
+        (ARRIVED.into(), vec!["orders.body".into()])
     );
     #[cfg(unix)]
     {
@@ -538,7 +548,7 @@ fn an_arrived_file_that_cannot_be_put_back_is_named() {
         move |step, _| match (step, steps.fetch_add(1, Ordering::SeqCst)) {
             (Step::Rename, 0) => {
                 fs::remove_file(&at)?;
-                fs::write(&at, "arrived")
+                fs::write(&at, ARRIVED)
             }
             (Step::PutBack, 1) => fs::write(&at, "later"),
             other => panic!("{other:?}"),
@@ -550,7 +560,7 @@ fn an_arrived_file_that_cannot_be_put_back_is_named() {
         (SealedBatchErrorKind::JobFile, "body_changed")
     );
     let kept = error.path().unwrap();
-    assert_eq!(fs::read_to_string(kept).unwrap(), "arrived");
+    assert_eq!(fs::read_to_string(kept).unwrap(), ARRIVED);
     assert!(
         name_of(kept).starts_with(".orders.body.") && error.to_string().contains(&name_of(kept))
     );

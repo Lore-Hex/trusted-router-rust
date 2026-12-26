@@ -1,7 +1,6 @@
 //! What a client reads of a sealed batch: its state, its signed summary, its
 //! answers, and the batch that it replaces, against a stand-in gateway.
 
-use super::files::Folder;
 use super::gateway::{
     after, lost, ok, orders, refuse, reply, Asked, Batch, Instead, Known, Sealing, World, CALLER,
     RUN,
@@ -1200,7 +1199,7 @@ async fn the_replaced_batchs_job_file_is_looked_for_beside_the_job_file_too() {
 #[tokio::test]
 async fn the_replaced_batchs_job_file_is_found_as_the_system_resolves_its_name() {
     let made = replacing(false).await;
-    let folder: &Folder = &made.world.folder;
+    let folder = &made.world.folder;
     fs::create_dir_all(folder.file("elsewhere/child")).unwrap();
     std::os::unix::fs::symlink("elsewhere/child", folder.file("current")).unwrap();
     fs::rename(

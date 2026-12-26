@@ -1,5 +1,10 @@
 //! Blocking facade for applications that do not use an async runtime.
 
+use crate::batches::{
+    Batches, ExternalResultKey, SealedBatchCreate, SealedBatchJob, SealedBatchResult,
+    SealedBatchResultStream, SealedBatchState, SealedBatchStatus, SealedBatchSummary,
+    UnsealedBatch,
+};
 use crate::client::{CallOptions, Client, ClientBuilder, Plane};
 use crate::types::{
     ChatCompletion, ChatRequest, CreditsBalance, EmbeddingResponse, EmbeddingsRequest,
@@ -10,13 +15,19 @@ use crate::Result;
 use futures_util::StreamExt;
 use http::Method;
 use serde::de::DeserializeOwned;
-use serde_json::Value;
+use serde_json::{Map, Value};
+use std::fmt;
+use std::iter::FusedIterator;
+use std::path::Path;
+use std::sync::Arc;
+use std::time::Duration;
+use tokio::runtime::Runtime;
 
 /// Blocking wrapper around the asynchronous [`Client`].
 #[derive(Debug)]
 pub struct BlockingClient {
     client: Client,
-    runtime: tokio::runtime::Runtime,
+    runtime: Runtime,
 }
 
 impl BlockingClient {
@@ -127,6 +138,15 @@ impl BlockingClient {
         self.runtime.block_on(self.client.credits(options))
     }
 
+    /// Batches of requests, sealed on this machine by default: the calls of
+    /// [`Client::batches`].
+    pub fn batches(&self) -> BlockingBatches<'_> {
+        BlockingBatches {
+            batches: self.client.batches(),
+            runtime: &self.runtime,
+        }
+    }
+
     /// Streams raw SSE events from an inference endpoint to a callback.
     pub fn raw_sse<F>(
         &self,
@@ -172,3 +192,159 @@ impl BlockingClient {
         })
     }
 }
+
+/// The calls of [`Batches`] for applications that do not use an async runtime.
+/// [`BlockingClient::batches`] gives it. What each call does is said there.
+#[derive(Clone)]
+pub struct BlockingBatches<'client> {
+    batches: Batches,
+    runtime: &'client Runtime,
+}
+
+impl fmt::Debug for BlockingBatches<'_> {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("BlockingBatches")
+            .finish_non_exhaustive()
+    }
+}
+
+impl<'client> BlockingBatches<'client> {
+    fn job(&self, job: SealedBatchJob) -> BlockingSealedBatchJob<'client> {
+        let runtime = self.runtime;
+        BlockingSealedBatchJob { job, runtime }
+    }
+
+    /// Makes a sealed batch, or sends a stored one again: [`Batches::create`].
+    pub fn create(
+        &self,
+        batch: impl Into<SealedBatchCreate>,
+    ) -> Result<BlockingSealedBatchJob<'client>> {
+        let job = self.runtime.block_on(self.batches.create(batch))?;
+        Ok(self.job(job))
+    }
+
+    /// Opens a job file, without the network: [`Batches::open`].
+    pub fn open(&self, job_file: impl AsRef<Path>) -> Result<BlockingSealedBatchJob<'client>> {
+        let job = self.runtime.block_on(self.batches.open(job_file))?;
+        Ok(self.job(job))
+    }
+
+    /// [`BlockingBatches::open`] for a job whose result key is kept elsewhere.
+    pub fn open_with_result_key(
+        &self,
+        job_file: impl AsRef<Path>,
+        result_key: Arc<dyn ExternalResultKey>,
+    ) -> Result<BlockingSealedBatchJob<'client>> {
+        let opened = self.batches.open_with_result_key(job_file, result_key);
+        let job = self.runtime.block_on(opened)?;
+        Ok(self.job(job))
+    }
+
+    /// Makes an unsealed batch: [`Batches::create_unsealed`].
+    pub fn create_unsealed(&self, batch: UnsealedBatch) -> Result<Map<String, Value>> {
+        self.runtime.block_on(self.batches.create_unsealed(batch))
+    }
+
+    /// An unsealed batch by its id: [`Batches::retrieve_unsealed`].
+    pub fn retrieve_unsealed(&self, id: &str) -> Result<Map<String, Value>> {
+        self.runtime.block_on(self.batches.retrieve_unsealed(id))
+    }
+}
+
+/// A sealed batch, by its job file: the calls of [`SealedBatchJob`] for applications
+/// that do not use an async runtime.
+#[derive(Debug, Clone)]
+pub struct BlockingSealedBatchJob<'client> {
+    job: SealedBatchJob,
+    runtime: &'client Runtime,
+}
+
+impl<'client> BlockingSealedBatchJob<'client> {
+    /// The same job with asynchronous calls.
+    pub fn asynchronous(&self) -> &SealedBatchJob {
+        &self.job
+    }
+
+    /// The batch's id.
+    pub fn id(&self) -> &str {
+        self.job.id()
+    }
+
+    /// The job file, as the call that gave this job named it.
+    pub fn job_file(&self) -> &Path {
+        self.job.job_file()
+    }
+
+    /// The suite that the requests are sealed with.
+    pub fn suite(&self) -> &'static str {
+        self.job.suite()
+    }
+
+    /// The suite that the answers are sealed with.
+    pub fn result_suite(&self) -> &'static str {
+        self.job.result_suite()
+    }
+
+    /// As [`SealedBatchJob::with_read_timeout`].
+    pub fn with_read_timeout(mut self, timeout: Duration) -> Self {
+        self.job = self.job.with_read_timeout(timeout);
+        self
+    }
+
+    /// What the job file says now.
+    pub fn state(&self) -> Result<SealedBatchState> {
+        self.runtime.block_on(self.job.state())
+    }
+
+    /// Reads the job: [`SealedBatchJob::refresh`].
+    pub fn refresh(&self) -> Result<SealedBatchStatus> {
+        self.runtime.block_on(self.job.refresh())
+    }
+
+    /// Reads the job until it has ended, or no further read fits in the time:
+    /// [`SealedBatchJob::wait`].
+    pub fn wait(&self, timeout: Duration) -> Result<SealedBatchStatus> {
+        self.runtime.block_on(self.job.wait(timeout))
+    }
+
+    /// Every answer of the finished job, in request order, each verified and opened:
+    /// [`SealedBatchJob::results`]. The work begins with the first answer that is
+    /// asked for.
+    pub fn results(&self) -> BlockingSealedBatchResults<'client> {
+        BlockingSealedBatchResults {
+            results: self.job.results(),
+            runtime: self.runtime,
+        }
+    }
+
+    /// Checks an answer that you saved, without the network: [`SealedBatchJob::verify`].
+    pub fn verify(&self, saved: impl Into<Vec<u8>>) -> Result<SealedBatchSummary> {
+        self.runtime.block_on(self.job.verify(saved))
+    }
+}
+
+/// The opened answers of a sealed batch, in request order. After an error there are
+/// none.
+pub struct BlockingSealedBatchResults<'client> {
+    results: SealedBatchResultStream,
+    runtime: &'client Runtime,
+}
+
+impl fmt::Debug for BlockingSealedBatchResults<'_> {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("BlockingSealedBatchResults")
+            .finish_non_exhaustive()
+    }
+}
+
+impl Iterator for BlockingSealedBatchResults<'_> {
+    type Item = Result<SealedBatchResult>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        self.runtime.block_on(self.results.next())
+    }
+}
+
+impl FusedIterator for BlockingSealedBatchResults<'_> {}

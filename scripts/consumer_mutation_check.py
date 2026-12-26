@@ -35,7 +35,7 @@ def main():
     lib = "crates/trusted-router/src/lib.rs"
     mutations = [
         ("stray-artifact-file", "crates/trusted-router/src/stray.txt", None, "scratch data\n", "test_archive", "unexpected package files: ['src/stray.txt']"),
-        ("revert-package-allowlist", manifest, 'include = ["src/**", "build.rs", "LICENSE", "README.md"]', 'exclude = ["tests/**"]', "test_archive", "unexpected package files: ['examples/chat.rs'"),
+        ("revert-package-allowlist", manifest, 'include = ["src/**", "build.rs", "LICENSE", "/README.md"]', 'exclude = ["tests/**"]', "test_archive", "unexpected package files: ['examples/chat.rs'"),
         ("root-readme-compile", "README.md", "ChatRequest::user(FAST_MODEL, \"Reply with PONG\")", "ChatRequest::missing_example(FAST_MODEL, \"Reply with PONG\")", "test_examples", "missing_example"),
         ("shipped-readme-compile", "crates/trusted-router/README.md", "ChatRequest::user", "ChatRequest::missing_example", "test_examples", "missing_example"),
         ("new-guide-compile", "docs/consumer-probe.md", None, "```rust\nlet _: u8 = \"broken\";\n```\n", "test_examples", "mismatched types"),

@@ -28,7 +28,7 @@ use constant_time_eq::constant_time_eq_32;
 use std::collections::HashMap;
 use std::fmt::{self, Write as _};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, LazyLock, Mutex, PoisonError, Weak};
+use std::sync::{Arc, LazyLock, Mutex, PoisonError, RwLock, Weak};
 use zeroize::Zeroizing;
 
 const VERSION: i64 = 1;
@@ -298,9 +298,10 @@ pub(super) fn write_new_job_file(place: &JobPlace, data: &[u8]) -> Sealed<()> {
     created.publish()
 }
 
-/// The turn to change one job file in this process.
-fn turn_at(file: &Path) -> Arc<Mutex<()>> {
-    static TURNS: LazyLock<Mutex<HashMap<PathBuf, Weak<Mutex<()>>>>> =
+/// The turn to read or to change one job file in this process. A read finds the file as
+/// it is before or after a change, and never while another file takes its name.
+fn turn_at(file: &Path) -> Arc<RwLock<()>> {
+    static TURNS: LazyLock<Mutex<HashMap<PathBuf, Weak<RwLock<()>>>>> =
         LazyLock::new(Mutex::default);
     let mut turns = TURNS.lock().unwrap_or_else(PoisonError::into_inner);
     turns.retain(|_, turn| turn.strong_count() > 0);
@@ -327,10 +328,10 @@ pub(super) fn update_job_file(
     change: impl Fn(&Stage) -> Option<Stage>,
 ) -> Sealed<(Stage, JobFile)> {
     let turn = turn_at(&place.file);
-    let _turn = turn.lock().unwrap_or_else(PoisonError::into_inner);
+    let _turn = turn.write().unwrap_or_else(PoisonError::into_inner);
     let mut written: Option<(Zeroizing<String>, NewFile)> = None;
     for _ in 0..10 {
-        let mut job = read_job_file(place, Some(batch_id))?;
+        let mut job = read_in_turn(place, Some(batch_id))?;
         let Some(after) = change(&job.stage) else {
             return Ok((job.stage.clone(), job));
         };
@@ -762,6 +763,12 @@ fn replaces_of(value: &Json<'_>, current: &str) -> Sealed<Replaces> {
 
 /// The job file at its place, which with `expected` must still hold that batch.
 pub(super) fn read_job_file(place: &JobPlace, expected: Option<&str>) -> Sealed<JobFile> {
+    let turn = turn_at(&place.file);
+    let _turn = turn.read().unwrap_or_else(PoisonError::into_inner);
+    read_in_turn(place, expected)
+}
+
+fn read_in_turn(place: &JobPlace, expected: Option<&str>) -> Sealed<JobFile> {
     let given = place.given.as_path();
     let data = match read_regular_file(&place.file, MAX_JOB_FILE) {
         FileRead::Read(data, _) => data,

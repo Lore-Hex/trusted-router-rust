@@ -198,8 +198,10 @@ impl FileInfo {
         fs::symlink_metadata(file).map(|metadata| Self::of(&metadata))
     }
 
+    /// Whether both are one file. Where the system gives no number of a file, nothing
+    /// here tells it from another one with the same bytes, which is taken for it.
     pub(super) fn is_one_file(&self, other: &Self) -> bool {
-        self.identity == other.identity
+        cfg!(not(unix)) || self.identity == other.identity
     }
 }
 
@@ -271,10 +273,10 @@ pub(super) fn sync_folder(file: &Path) -> Option<io::Error> {
     synced.err().filter(|error| !syncs_no_folder(error))
 }
 
-/// Windows can neither open a folder nor sync one.
+/// Windows can neither open a folder nor sync one. Only a test's stand-in can fail.
 #[cfg(not(unix))]
-pub(super) fn sync_folder(_: &Path) -> Option<io::Error> {
-    None
+pub(super) fn sync_folder(file: &Path) -> Option<io::Error> {
+    at(Step::SyncFolder, file).err()
 }
 
 /// Gives a written file its name, which fails if anything is there: by a hard
@@ -462,6 +464,9 @@ pub(super) fn remove_checked_file(file: &Path, checked: &FileInfo) -> Sealed<()>
         Err(error) => return Err(refused(error)),
     }
     let temporary = temporary_name(file)?;
+    // The private name is taken first, so that the move cannot replace anything. Windows
+    // would then give the moved file the other one's time of creation.
+    #[cfg(unix)]
     create_private(&temporary).map_err(refused)?;
     if let Err(error) = rename(file, &temporary) {
         remove_quietly(&temporary);

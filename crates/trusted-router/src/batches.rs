@@ -433,6 +433,10 @@ impl Batches {
     /// [`SealedBatchErrorKind::SealingKey`]), nothing is sealed, no batch is sent, and no
     /// file is left.
     ///
+    /// This needs the crate's feature `sealed-batches`, which brings the packages that check
+    /// the Sigstore signature of the custody list. Without it the call ends before anything
+    /// is fetched or written, with the reason `sigstore_missing`.
+    ///
     /// A create whose outcome is not known is sent again, the same bytes, while its
     /// `timeout` allows. After that the error's outcome is
     /// [`SealedBatchOutcome::Uncertain`]: the batch may exist, and both files stay.

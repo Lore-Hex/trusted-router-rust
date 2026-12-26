@@ -6,7 +6,7 @@ use super::support::{
     b64, list, number, opens, text, to_b64, unhex32, vectors, KeyStore, Seen, XWING,
 };
 use crate::batches::error::{SealedBatchError, SealedBatchErrorKind};
-use crate::batches::files::{taken, FileInfo, Step};
+use crate::batches::files::{taken, FileInfo, JobPlace, Step};
 use crate::batches::frame::{answer_info, Place};
 use crate::batches::hpke::PrivateHalf;
 use crate::batches::job::{
@@ -20,6 +20,7 @@ use std::fs;
 use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
+use std::time::Duration;
 
 pub(super) fn text_of(variant: &str) -> String {
     let file = vectors("job-file.json");
@@ -694,6 +695,41 @@ fn changes_of_one_process_take_turns() {
     });
     assert_eq!((most.into_inner(), changed.into_inner()), (1, 1));
     assert_eq!(folder.names(), ["orders.sealed.json"]);
+}
+
+/// Whether a read on another thread ends within this time.
+fn a_read_ends(place: &JobPlace, within: Duration) -> bool {
+    let (ends, ended) = std::sync::mpsc::channel();
+    let place = place.clone();
+    std::thread::spawn(move || {
+        read_job_file(&place, None).unwrap();
+        ends.send(())
+    });
+    ended.recv_timeout(within).is_ok()
+}
+
+#[test]
+fn a_read_waits_for_a_change_of_the_same_process_and_not_for_another_read() {
+    let folder = Folder::new();
+    let file = folder.file("orders.sealed.json");
+    write_new(&file, &text_of("x25519_sealed")).unwrap();
+    let id = job_of("x25519_sealed").view.batch_id;
+    let place = place(&file);
+    let (reader, ended) = (place.clone(), Arc::new(AtomicUsize::new(0)));
+    let count = Arc::clone(&ended);
+    folder.before(Step::Rename, 1, move |_| {
+        let ends = a_read_ends(&reader, Duration::from_millis(200));
+        count.fetch_add(usize::from(ends), Ordering::SeqCst);
+    });
+    update_job_file(&place, &id, |_| Some(ACCEPTED)).unwrap();
+    assert_eq!(ended.load(Ordering::SeqCst), 0);
+    let (reader, count) = (place.clone(), Arc::clone(&ended));
+    folder.before(Step::Read, 1, move |_| {
+        let ends = a_read_ends(&reader, Duration::from_secs(20));
+        count.fetch_add(usize::from(ends), Ordering::SeqCst);
+    });
+    assert!(read_job_file(&place, None).unwrap().stage == ACCEPTED);
+    assert_eq!(ended.load(Ordering::SeqCst), 1);
 }
 
 #[test]

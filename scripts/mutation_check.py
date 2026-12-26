@@ -39,8 +39,20 @@ def mutation_bytes(original, mutation):
     return before, after
 
 
-def test_command(name):
-    return ["cargo", "test", "-p", "trusted-router", "--all-features", name, "--", "--exact"]
+def focus(mutation):
+    """A row's test, and whether it is one of the library's own unit tests.
+
+    `"target": "lib"` in a row says so. Then no other test binary is built for it.
+    """
+    target = mutation.get("target")
+    if target not in (None, "lib"):
+        raise RuntimeError(f"unknown target {target!r}: {mutation['name']}")
+    return mutation["test"], target == "lib"
+
+
+def test_command(name, is_unit_test=False):
+    only = ["--lib"] if is_unit_test else []
+    return ["cargo", "test", "-p", "trusted-router", "--all-features", *only, name, "--", "--exact"]
 
 
 def assert_test(output, name, outcome):
@@ -100,6 +112,7 @@ def main():
     for mutation in mutations:
         source = (ROOT / mutation["file"]).read_bytes()
         mutation_bytes(source, mutation)
+        focus(mutation)
     env = dict(os.environ)
     # A dedicated cache keeps this isolated copy independent of normal cargo work.
     env["CARGO_TARGET_DIR"] = str(ROOT / "target/mutation-check")
@@ -114,8 +127,8 @@ def main():
         # an artifact from a previous temporary root. Force baseline recompilation.
         for source in (work / "crates").rglob("*.rs"):
             source.touch()
-        for name in sorted({mutation["test"] for mutation in mutations}):
-            code, output = run(test_command(name), work, env)
+        for name, is_unit_test in sorted({focus(mutation) for mutation in mutations}):
+            code, output = run(test_command(name, is_unit_test), work, env)
             if code:
                 raise RuntimeError(f"baseline failed: {name}\n{output}")
             assert_test(output, name, "ok")
@@ -127,7 +140,7 @@ def main():
             start = time.monotonic()
             try:
                 path.write_bytes(original.replace(before, after, 1))
-                code, output = run(test_command(mutation["test"]), work, env)
+                code, output = run(test_command(*focus(mutation)), work, env)
                 if code == 0:
                     raise RuntimeError(f"SURVIVED: {mutation['name']}\n{output}")
                 assert_test(output, mutation["test"], "FAILED")

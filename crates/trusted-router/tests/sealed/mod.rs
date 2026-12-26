@@ -2,6 +2,8 @@
 //! module `batches`, which includes them, and stay out of the published archive.
 
 mod authority;
+#[cfg(feature = "blocking")]
+mod blocking;
 mod create;
 mod custody;
 mod evidence;
