@@ -33,7 +33,7 @@ pub use batches::{
     ReplacedBatch, ReplacedEvidence, SealedBatchCreate, SealedBatchEnd, SealedBatchError,
     SealedBatchErrorKind, SealedBatchJob, SealedBatchOutcome, SealedBatchResult,
     SealedBatchResultStream, SealedBatchState, SealedBatchStatus, SealedBatchSummary,
-    SealedBatchUsage, StoredSealedBatch,
+    SealedBatchUsage, StoredSealedBatch, UnsealedBatch,
 };
 #[cfg(feature = "blocking")]
 pub use blocking::BlockingClient;

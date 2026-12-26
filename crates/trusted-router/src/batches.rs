@@ -1,4 +1,8 @@
 //! Batches of requests, sealed on this machine by default.
+//!
+//! **An unsealed batch is an ordinary API call**: it goes through the library's one
+//! sending loop ([`crate::transport::engine`]). Sealed ones never do. They go out
+//! through [`live`], one request at a time.
 
 mod call;
 mod create;
@@ -43,18 +47,20 @@ pub use read::{SealedBatchResult, SealedBatchStatus};
 pub use recipient::{DecapsulateFuture, ExternalResultKey};
 pub use results::{SealedBatchSummary, SealedBatchUsage};
 
-use crate::{Client, Result};
+use crate::client::{CallOptions, Plane};
+use crate::{Client, Error, Result};
 use call::{aside, Outside};
 use create::{first_too_deep, Call, NewBatch};
 use error::Sealed;
 use files::{whole_path, JobPlace};
-use frame::{PoolAsSent, MAX_REQUESTS};
+use frame::{check_batch_id, PoolAsSent, MAX_REQUESTS};
 use futures_core::Stream;
 use futures_util::future::ready;
 use futures_util::{stream, StreamExt as _};
+use http::Method;
 use live::Live;
 use read::Job;
-use serde_json::Value;
+use serde_json::{Map, Value};
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
@@ -106,8 +112,8 @@ impl fmt::Debug for BatchRequest {
 pub struct BatchPoolTerms(PoolAsSent);
 
 impl BatchPoolTerms {
-    /// An order at no more than `max_price`, a percentage of the list price (`"85%"`,
-    /// say), that is done within `finish_within` (`"4h"`, say).
+    /// An order at no more than `max_price`, a percentage of the grade's index from
+    /// `"0.01%"` to `"10000%"`, that is done within `finish_within` (`"4h"`, say).
     pub fn new(max_price: impl Into<String>, finish_within: impl Into<String>) -> Self {
         Self(PoolAsSent {
             max_price: max_price.into(),
@@ -291,6 +297,84 @@ impl From<StoredSealedBatch> for SealedBatchCreate {
     }
 }
 
+/// A batch that is not sealed, for [`Batches::create_unsealed`].
+///
+/// Its `Debug` form leaves out what the requests say.
+#[derive(Clone)]
+pub struct UnsealedBatch {
+    endpoint: String,
+    model: String,
+    requests: Vec<BatchRequest>,
+    pool: Option<BatchPoolTerms>,
+}
+
+impl UnsealedBatch {
+    /// The endpoint (`"/v1/chat/completions"`, say), the model and the requests.
+    pub fn new(
+        endpoint: impl Into<String>,
+        model: impl Into<String>,
+        requests: impl IntoIterator<Item = BatchRequest>,
+    ) -> Self {
+        Self {
+            endpoint: endpoint.into(),
+            model: model.into(),
+            requests: requests.into_iter().collect(),
+            pool: None,
+        }
+    }
+
+    /// Makes the batch an order in the Pool, with a grade as its model. The terms go to the
+    /// gateway as you give them, for it to judge.
+    pub fn pool(mut self, terms: BatchPoolTerms) -> Self {
+        self.pool = Some(terms);
+        self
+    }
+
+    /// The body of the create.
+    fn body(self) -> Result<Map<String, Value>> {
+        let Self {
+            endpoint,
+            model,
+            mut requests,
+            pool,
+        } = self;
+        if let Some(error) = first_too_deep(&mut requests) {
+            return Err(Error::Serialization(error.to_string()));
+        }
+        let requests = requests
+            .into_iter()
+            .map(|BatchRequest { custom_id, body }| {
+                let members = [("custom_id", custom_id.into()), ("body", body)];
+                Value::Object(
+                    members
+                        .map(|(name, value)| (name.to_owned(), value))
+                        .into_iter()
+                        .collect(),
+                )
+            });
+        let mut body = Map::new();
+        body.insert("endpoint".to_owned(), endpoint.into());
+        body.insert("model".to_owned(), model.into());
+        if let Some(BatchPoolTerms(terms)) = pool {
+            body.insert("pool".to_owned(), Value::Object(terms.members()));
+        }
+        body.insert("requests".to_owned(), requests.collect());
+        Ok(body)
+    }
+}
+
+impl fmt::Debug for UnsealedBatch {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("UnsealedBatch")
+            .field("endpoint", &self.endpoint)
+            .field("model", &self.model)
+            .field("requests", &self.requests.len())
+            .field("pool", &self.pool)
+            .finish()
+    }
+}
+
 // --- the calls ----------------------------------------------------------------------------
 
 /// Batches of requests: sealed ones, and unsealed ones on request.
@@ -312,9 +396,15 @@ impl From<StoredSealedBatch> for SealedBatchCreate {
 ///
 /// Save finished results before the time for reading ends: it is 28 days from the
 /// signed summary's `ended_at`, or 25 for a Pool order.
+///
+/// An **unsealed** batch ([`Batches::create_unsealed`]) is encrypted at rest with the
+/// cloud's key service, as the plain batch API has it. A batch says which it is in its
+/// `sealed` member.
 #[derive(Clone)]
 pub struct Batches {
     outside: Arc<dyn Outside>,
+    /// For unsealed batches.
+    client: Client,
 }
 
 impl fmt::Debug for Batches {
@@ -328,6 +418,7 @@ impl Client {
     pub fn batches(&self) -> Batches {
         Batches {
             outside: Arc::new(Live::new(self.clone())),
+            client: self.clone(),
         }
     }
 }
@@ -454,6 +545,48 @@ impl Batches {
         let place = old_place(given).await?;
         let job = Job::open(Arc::clone(&self.outside), place, None, result_key).await?;
         Ok(SealedBatchJob::of(job))
+    }
+
+    /// Makes an unsealed batch: no job file and no seal. Gives the batch object.
+    ///
+    /// The create goes out once. One that ends without an answer is not sent again, since
+    /// the gateway may have taken it.
+    pub async fn create_unsealed(&self, batch: UnsealedBatch) -> Result<Map<String, Value>> {
+        let body = Value::Object(batch.body()?);
+        self.unsealed(Method::POST, "", Some(body)).await
+    }
+
+    /// An unsealed batch by its id, with its results once it has ended.
+    pub async fn retrieve_unsealed(&self, id: &str) -> Result<Map<String, Value>> {
+        // Nothing but an id goes into the path.
+        if check_batch_id(id, "id").is_err() {
+            return Err(Error::InvalidConfiguration("not a batch id".to_owned()));
+        }
+        self.unsealed(Method::GET, &format!("/{id}"), None).await
+    }
+
+    /// One call of the plain batch API. It goes to the API host that the client was made
+    /// with and to no other, since a batch is where it was made. Telemetry sees nothing
+    /// of it.
+    async fn unsealed(
+        &self,
+        method: Method,
+        id: &str,
+        body: Option<Value>,
+    ) -> Result<Map<String, Value>> {
+        let mut client = self.client.clone();
+        client.api_base_urls = vec![client.api_base_url.clone()];
+        client.telemetry = false;
+        client.telemetry_sink = None;
+        // The batch routes are at the API host's root, beside `/v1`.
+        let root = if client.api_base_url.path().ends_with("/v1/") {
+            "/.."
+        } else {
+            ""
+        };
+        let path = format!("{root}/api/beta/batches{id}");
+        let (plane, options) = (Plane::Inference, CallOptions::default());
+        client.request(plane, method, &path, body, options).await
     }
 }
 

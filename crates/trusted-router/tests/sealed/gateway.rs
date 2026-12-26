@@ -683,6 +683,7 @@ impl World {
                 checker: Arc::clone(&self.checker),
                 key: key.map(str::to_owned),
             }),
+            client: crate::Client::builder().telemetry(false).build().unwrap(),
         }
     }
 

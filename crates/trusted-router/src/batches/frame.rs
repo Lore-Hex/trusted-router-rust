@@ -5,6 +5,7 @@
 use super::error::{Sealed, SealedBatchError};
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
+use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 use std::fmt::Write as _;
 
@@ -256,6 +257,23 @@ impl PoolAsSent {
         };
         terms.check()?;
         Ok(terms)
+    }
+
+    /// The terms as JSON has them, whatever they say.
+    pub(super) fn members(self) -> Map<String, Value> {
+        let left_out = [
+            ("on_deadline", self.on_deadline),
+            ("min_privacy", self.min_privacy),
+        ];
+        let given = [
+            ("max_price", self.max_price),
+            ("finish_within", self.finish_within),
+        ];
+        let given = given.map(|(name, term)| (name, Some(term)));
+        let terms = given.into_iter().chain(left_out);
+        terms
+            .filter_map(|(name, term)| Some((name.to_owned(), Value::String(term?))))
+            .collect()
     }
 
     /// JSON of terms that passed their check, which need no escape.

@@ -438,6 +438,23 @@ async fn no_file_is_read_or_written_for_a_client_that_can_make_no_request() {
     assert!(server.sent().is_empty() && world.folder.names().is_empty());
 }
 
+#[tokio::test]
+async fn a_job_says_at_once_that_its_client_can_make_no_request() {
+    let (world, server) = (World::new(), Server::new(Vec::new()));
+    world.sealed(&world.file(), Sealing::default());
+    let batches = client(&server).api_key("unit\nkey").build().unwrap();
+    let job = batches.batches().open(world.file()).await.unwrap();
+    let hour = Duration::from_secs(3600);
+    for error in [
+        job.refresh().await.unwrap_err(),
+        job.wait(hour).await.unwrap_err(),
+        job.results().try_next().await.unwrap_err(),
+    ] {
+        assert_eq!(error.kind(), ErrorKind::InvalidConfiguration, "{error}");
+    }
+    assert!(server.sent().is_empty());
+}
+
 // --- the time ---------------------------------------------------------------------------------
 
 #[test]

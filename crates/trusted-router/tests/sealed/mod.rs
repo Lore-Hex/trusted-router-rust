@@ -20,5 +20,6 @@ mod server;
 mod support;
 mod tool;
 mod trust;
+mod unsealed;
 mod vectors;
 mod verifier;
