@@ -16,6 +16,7 @@ import tempfile
 import time
 
 ROOT = Path(__file__).resolve().parents[1]
+SYSTEM = os.name
 
 
 def run(command, work, env):
@@ -48,6 +49,18 @@ def focus(mutation):
     if target not in (None, "lib"):
         raise RuntimeError(f"unknown target {target!r}: {mutation['name']}")
     return mutation["test"], target == "lib"
+
+
+def runs_here(mutation):
+    """Whether this system has what a row is about.
+
+    `"only_on": "posix"` in a row says that its change, or what its test looks at,
+    is on Unix alone. Elsewhere the row is left out, and named.
+    """
+    system = mutation.get("only_on")
+    if system not in (None, "posix"):
+        raise RuntimeError(f"unknown system {system!r}: {mutation['name']}")
+    return system in (None, SYSTEM)
 
 
 def test_command(name, is_unit_test=False):
@@ -107,12 +120,17 @@ def main():
     args = parser.parse_args()
     started = time.monotonic()
     results = []
+    left_out = []
     mutations = json.loads((ROOT / "scripts/mutations.json").read_text())
     # Validate every recorded pattern before spending time on any compilation.
     for mutation in mutations:
         source = (ROOT / mutation["file"]).read_bytes()
         mutation_bytes(source, mutation)
         focus(mutation)
+        if not runs_here(mutation):
+            left_out.append(mutation["name"])
+            print(f"left out on {SYSTEM}: {mutation['name']}", flush=True)
+    mutations = [mutation for mutation in mutations if runs_here(mutation)]
     env = dict(os.environ)
     # A dedicated cache keeps this isolated copy independent of normal cargo work.
     env["CARGO_TARGET_DIR"] = str(ROOT / "target/mutation-check")
@@ -151,10 +169,13 @@ def main():
             finally:
                 path.write_bytes(original)
         static_probes(work, env, results)
-    report = {"wall_seconds": round(time.monotonic()-started, 3), "results": results}
+    report = {"wall_seconds": round(time.monotonic()-started, 3), "results": results,
+              "left_out": left_out}
     if args.report:
         args.report.write_text(json.dumps(report, indent=2) + "\n")
     print(f"PASS: {len(mutations)} mutations killed; 11 static probes rejected; wall time {report['wall_seconds']}s")
+    if left_out:
+        print(f"left out on {SYSTEM}: {len(left_out)}")
 
 
 if __name__ == "__main__":

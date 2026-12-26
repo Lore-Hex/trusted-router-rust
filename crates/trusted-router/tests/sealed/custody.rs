@@ -1,15 +1,15 @@
 //! The custody list: its bundle's form, what a signature has to say, the choice
 //! between the two hosts' lists, and the history of accepted ones.
 
-use super::authority::{Authority, Making};
+use super::authority::{domain, uri, Authority, Making};
 use super::evidence::{from, own_list};
 use super::holder::{bytes_of, edited, Holder, NOW};
 use super::hosts::{verifier, AUTHORITY};
-use super::support::{fixtures, number, refused, text, to_b64, vectors, Seen};
+use super::support::{b64, fixtures, number, refused, text, to_b64, vectors, Seen};
 use super::verifier::Verifier;
 use crate::batches::custody::{
-    choose, read_base64, BundleVerifier, ChosenList, History, Pair, Root, Signed, HOSTS, ISSUER,
-    SIGNER,
+    choose, names_in, read_base64, BundleVerifier, ChosenList, History, Pair, Root, Signed, HOSTS,
+    ISSUER, SIGNER,
 };
 use crate::batches::document::SealingKeyDocument;
 use crate::batches::error::Sealed;
@@ -446,6 +446,29 @@ fn what_a_package_says_is_compared_here_too() {
         let got = chosen(&root, [Some(&pairs[0]), None]);
         refused(name, 4, unverified, got);
     }
+    let (signer, other) = (uri(SIGNER), uri("https://unit.test"));
+    for (name, names) in [
+        ("a certificate with another name", vec![other.clone()]),
+        ("one with a longer name", vec![uri(&format!("{SIGNER}-2"))]),
+        (
+            "one with another name first",
+            vec![other.clone(), signer.clone()],
+        ),
+        (
+            "one with another name after it",
+            vec![signer.clone(), other],
+        ),
+        ("one with the name twice", vec![signer.clone(), signer]),
+        ("one with the name as a host's", vec![domain(SIGNER)]),
+        ("one without a name", vec![]),
+    ] {
+        let making = Making {
+            names: Some(&names),
+            ..Making::default()
+        };
+        let pair = AUTHORITY.pair_with(&list(), &making, |_| ());
+        refused(name, 4, unverified, chosen(&own, [Some(&pair), None]));
+    }
     let recorded = |certificate: Option<&[u8]>, edit: Edit| {
         let making = Making {
             recorded: certificate,
@@ -484,6 +507,46 @@ fn what_a_package_says_is_compared_here_too() {
     ];
     for (name, edit) in bodies {
         refused(name, 4, unverified, recorded(None, edit));
+    }
+}
+
+/// A document of the gateway's repository and its bundle. Its release workflow signed
+/// it through Sigstore. It is public, and no custody list.
+pub(super) fn signed_release() -> Pair {
+    let read = |name: &str| fs::read(fixtures().join("signed-release").join(name)).unwrap();
+    let source: Value = serde_json::from_slice(&read("source.json")).unwrap();
+    let files = source["files"].as_object().unwrap();
+    assert_eq!(files.len(), 2);
+    for (name, digest) in files {
+        assert_eq!(hex(&sha256(&read(name))), text(digest), "{name}");
+    }
+    Pair {
+        list: read("accepted-images.json"),
+        bundle: read("accepted-images.json.bundle"),
+    }
+}
+
+/// The name of the workflow that signed it.
+pub(super) fn releaser() -> String {
+    SIGNER.replace("custody-list-gcp", "publish-trust-gcp")
+}
+
+#[test]
+fn the_name_in_a_real_certificate_is_read_and_other_bytes_have_none() {
+    let bundle: Value = serde_json::from_slice(&signed_release().bundle).unwrap();
+    let certificate = b64(&bundle["verificationMaterial"]["certificate"]["rawBytes"]);
+    let names = names_in(&certificate).unwrap();
+    assert_eq!(names, [(0x86, releaser().into_bytes())]);
+    for size in 0..certificate.len() {
+        assert_eq!(names_in(&certificate[..size]), None, "{size}");
+    }
+    // Whatever the bytes are, reading them ends.
+    for place in 0..certificate.len() {
+        for value in [0, 0x30, 0x7f, 0x80, 0x83, 0x84, 0xa3, 0xff] {
+            let mut changed = certificate.clone();
+            changed[place] = value;
+            names_in(&changed);
+        }
     }
 }
 

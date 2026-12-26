@@ -42,7 +42,7 @@ pub(super) struct Pair {
 
 /// What the certificate and the log entry of a bundle that verified say.
 pub(super) struct Signed {
-    /// The one name in the signing certificate.
+    /// The name in the signing certificate.
     pub(super) identity: String,
     /// Who vouched for that name.
     pub(super) issuer: String,
@@ -233,6 +233,11 @@ impl<'a> Bundle<'a> {
         Some(copy.to_string())
     }
 
+    fn certificate(&self) -> Option<Vec<u8>> {
+        let given = ["verificationMaterial", "certificate", "rawBytes"];
+        text_at(&self.document, &given).and_then(any_base64)
+    }
+
     /// The certificate that the log entry records is the one that the bundle gives.
     fn log_names_certificate(&self) -> Option<bool> {
         let body = text_at(self.entry()?, &["canonicalizedBody"]).and_then(any_base64)?;
@@ -240,10 +245,71 @@ impl<'a> Bundle<'a> {
         let body = parse(&body, LoneSurrogate::Refuse)?;
         let recorded = ["spec", "signature", "publicKey", "content"];
         let recorded = text_at(&body, &recorded).and_then(any_base64)?;
-        let given = ["verificationMaterial", "certificate", "rawBytes"];
-        let given = text_at(&self.document, &given).and_then(any_base64)?;
-        Some(!given.is_empty() && certificate_in(&recorded)? == given)
+        Some(certificate_in(&recorded)? == self.certificate()?)
     }
+
+    /// The certificate has one name, which is the signer's. A package may look at one
+    /// of several.
+    fn certificate_names_signer_alone(&self) -> Option<bool> {
+        Some(names_in(&self.certificate()?)? == [(URI, SIGNER.as_bytes().to_vec())])
+    }
+}
+
+/// The tag of a URI among a certificate's names.
+const URI: u8 = 0x86;
+
+/// The names in a certificate's extension for them, each with its tag.
+pub(super) fn names_in(certificate: &[u8]) -> Option<Vec<(u8, Vec<u8>)>> {
+    const NAMES: &[u8] = &[0x55, 0x1d, 0x11];
+    let (_, whole, _) = element(certificate)?;
+    let (_, covered, _) = element(whole)?;
+    // The extensions are the last member, under a tag of their own.
+    let extensions = elements(covered)?.into_iter().last();
+    let (_, extensions) = extensions.filter(|(tag, _)| *tag == 0xa3)?;
+    let (_, extensions, _) = element(extensions)?;
+    let mut names = Vec::new();
+    for (_, extension) in elements(extensions)? {
+        let parts = elements(extension)?;
+        if parts.first().is_some_and(|(_, id)| *id == NAMES) {
+            let (_, value) = parts.last()?;
+            let (_, value, _) = element(value)?;
+            let given = elements(value)?.into_iter();
+            names.extend(given.map(|(tag, name)| (tag, name.to_vec())));
+        }
+    }
+    Some(names)
+}
+
+/// The element of DER at the start of these bytes: its tag, its content, and what
+/// follows it.
+fn element(data: &[u8]) -> Option<(u8, &[u8], &[u8])> {
+    let (&tag, rest) = data.split_first()?;
+    let (&first, rest) = rest.split_first()?;
+    let (size, rest) = match first.checked_sub(0x80) {
+        None => (usize::from(first), rest),
+        // A bundle has less than 2^24 bytes.
+        Some(digits @ 1..=3) => {
+            let (digits, rest) = rest.split_at_checked(usize::from(digits))?;
+            let size = digits.iter().fold(0_usize, |size, digit| {
+                size.saturating_mul(256).saturating_add(usize::from(*digit))
+            });
+            (size, rest)
+        }
+        Some(_) => return None,
+    };
+    let (content, rest) = rest.split_at_checked(size)?;
+    Some((tag, content, rest))
+}
+
+/// The elements that these bytes are made of, with their tags.
+fn elements(mut data: &[u8]) -> Option<Vec<(u8, &[u8])>> {
+    let mut found = Vec::new();
+    while !data.is_empty() {
+        let (tag, content, rest) = element(data)?;
+        found.push((tag, content));
+        data = rest;
+    }
+    Some(found)
 }
 
 /// The first certificate of a PEM text, in its bytes.
@@ -314,6 +380,7 @@ fn verify_pair(root: &Root, pair: &Pair) -> Sealed<u64> {
                 && signed.issuer == ISSUER
                 && signed.log_time == bundle.log_time
                 && bundle.log_names_certificate() == Some(true)
+                && bundle.certificate_names_signer_alone() == Some(true)
         });
     // Nothing of the package's own error, which can quote the bundle, goes on.
     if !verified {

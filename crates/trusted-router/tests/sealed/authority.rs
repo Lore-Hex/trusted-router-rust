@@ -93,6 +93,16 @@ fn pem(label: &str, data: &[u8]) -> String {
     format!("-----BEGIN {label}-----\n{lines}\n-----END {label}-----\n")
 }
 
+/// A name of a certificate that is a URI.
+pub(super) fn uri(name: &str) -> Vec<u8> {
+    der(0x86, &[name.as_bytes()])
+}
+
+/// One that is the name of a host.
+pub(super) fn domain(name: &str) -> Vec<u8> {
+    der(0x82, &[name.as_bytes()])
+}
+
 struct Key {
     pair: EcdsaKeyPair,
     pkcs8: Vec<u8>,
@@ -130,6 +140,8 @@ pub(super) struct Making<'a> {
     /// The middle of the two minutes for which the signing certificate lasts.
     pub(super) signed_at: Option<u64>,
     pub(super) identity: &'a str,
+    /// The names in the signing certificate, in place of the identity alone.
+    pub(super) names: Option<&'a [Vec<u8>]>,
     pub(super) issuer: &'a str,
     pub(super) broken_timestamp: bool,
     pub(super) without_timestamp: bool,
@@ -146,6 +158,7 @@ impl Default for Making<'_> {
             at: NOW,
             signed_at: None,
             identity: SIGNER,
+            names: None,
             issuer: ISSUER,
             broken_timestamp: false,
             without_timestamp: false,
@@ -240,7 +253,7 @@ impl Authority {
     /// The identity of a server with this name.
     pub(super) fn server(&self, host: &str) -> Identity {
         let key = Key::new();
-        let name = der(0x82, &[host.as_bytes()]);
+        let name = domain(host);
         let certificate = Certificate {
             name: host,
             key: &key,
@@ -289,8 +302,9 @@ impl Authority {
     fn signer(&self, making: &Making<'_>) -> (Key, Vec<u8>) {
         let key = Key::new();
         let at = making.signed_at.unwrap_or(making.at);
-        let name = der(0x86, &[making.identity.as_bytes()]);
-        let mut extensions = self.leaf_extensions("1.3.6.1.5.5.7.3.3", &[name]);
+        let identity = [uri(making.identity)];
+        let names = making.names.unwrap_or(&identity);
+        let mut extensions = self.leaf_extensions("1.3.6.1.5.5.7.3.3", names);
         let issuer = making.issuer.as_bytes();
         extensions.push(extension("1.3.6.1.4.1.57264.1.1", false, issuer));
         let mut parts = Certificate {

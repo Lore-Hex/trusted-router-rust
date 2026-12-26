@@ -719,3 +719,28 @@ Additional consumed-field finding before editing: `sse.rs:85-89` silently drops 
 Additional trust-material finding before editing: `attestation.rs:52-57,571-572` treats an empty string in an accepted image set as a pin and can match it to a missing claim defaulted to empty. Fixed: a policy needs an effective nonempty pin and comparison must never accept an empty pin, including mixed empty/nonempty sets. Existing property tests checked whether a comparison runs, not whether it constrains a real image; strengthen them accordingly.
 
 Panic-site coverage: all **187** original `.unwrap()`, `.expect()`, and panic-macro lines are represented above: **183 test-only** lines and **4 production expect** lines with proved serialization/validation invariants. There were no production unwrap or panic-macro sites. The broader class-1 rows also inventory indexing.
+
+## Sealed batches
+
+Written with the code, after the inventory above. What comes in from outside: the
+gateway's answers, the sealing key with its attestation token, Google's key set, the
+lists and bundles of the two trust hosts, the job file and the stored body, an answer
+that the application saved, and the requests themselves.
+
+- **Panics and indexing.** `batches.rs` and `batches/` have no allowance for either
+  outside their tests. Bytes are taken apart with `get`, `split_at_checked` and
+  iterators, and nothing recurses into what it reads without counting.
+- **Numbers and shapes.** `batches/json.rs` reads all JSON but the requests. It counts
+  its depth, keeps how a number is spelled, and knows when an object gives a member
+  twice. What a job stores has one spelling, and any other is refused. Where the gateway
+  may add members to an answer, they are passed over. The one `as` turns a value that
+  was found whole and at most 2^53 into an integer.
+- **Sizes.** Each answer and each file is read up to the limit of its kind and no
+  further, whatever size it says it has.
+- **Headers.** One map for each request, each name in it once. An API key that cannot be
+  sent as a header is an error before anything is sealed.
+- **Errors.** A status code or an error that nothing signs can end a call, or have the
+  same bytes sent once more. That a batch was accepted or refused, or has ended, takes a
+  signature of the key's epoch.
+
+The rows whose names begin with `sealed-` in `scripts/mutations.json` hold to this.

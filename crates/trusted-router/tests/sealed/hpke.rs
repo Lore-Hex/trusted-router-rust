@@ -317,7 +317,8 @@ fn a_sender_that_failed_once_seals_nothing_more() {
 /// one can choose a sender's randomness.
 #[test]
 fn sealing_with_given_randomness_is_not_in_the_published_library() {
-    let library = include_str!("../../src/batches/hpke.rs");
+    // A checkout on Windows can have other ends of lines.
+    let library = include_str!("../../src/batches/hpke.rs").replace("\r\n", "\n");
     let line_before = |name: &str| {
         let (before, _) = library.split_once(name).unwrap();
         let mut lines = before.lines().rev();

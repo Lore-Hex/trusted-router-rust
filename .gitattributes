@@ -2,3 +2,4 @@
 crates/trusted-router/tests/fixtures/auth-wire-fixtures.json -text
 crates/trusted-router/tests/fixtures/sealed-batches.source.json -text
 crates/trusted-router/tests/fixtures/sealed-batches/** -text
+crates/trusted-router/tests/fixtures/signed-release/** -text
