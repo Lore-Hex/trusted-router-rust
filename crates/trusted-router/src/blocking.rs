@@ -24,10 +24,18 @@ use std::time::Duration;
 use tokio::runtime::Runtime;
 
 /// Blocking wrapper around the asynchronous [`Client`].
-#[derive(Debug)]
 pub struct BlockingClient {
     client: Client,
     runtime: Runtime,
+}
+
+impl fmt::Debug for BlockingClient {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("BlockingClient")
+            .field("client", &self.client)
+            .finish_non_exhaustive()
+    }
 }
 
 impl BlockingClient {

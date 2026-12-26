@@ -19,7 +19,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 use trusted_router::{
-    CallOptions, ChatMessage, ChatRequest, Client, ErrorKind, ModelFilters, Plane,
+    BlockingClient, CallOptions, ChatMessage, ChatRequest, Client, ErrorKind, ModelFilters, Plane,
     ProviderPreferences, ResponsesRequest,
 };
 use wiremock::matchers::{body_json, header, method, path, query_param};
@@ -34,6 +34,59 @@ fn client(server: &MockServer) -> Client {
         .max_retries(0)
         .build()
         .unwrap()
+}
+
+/// A description can end in a log.
+#[test]
+fn no_description_has_an_api_key_or_what_a_header_says_in_it() {
+    let private = ["for", "nobody", "else"].join(" ");
+    let mut defaults = http::HeaderMap::new();
+    defaults.insert("x-default", private.parse().unwrap());
+    let http = reqwest::Client::builder()
+        .default_headers(defaults)
+        .build()
+        .unwrap();
+    let url = format!(
+        "http://user:{}@127.0.0.1:1/v1?q={0}",
+        private.replace(' ', "-")
+    );
+    let builder = Client::builder()
+        .api_key(&private)
+        .header("x-team", &private)
+        .api_base_url(&url)
+        .control_base_url(&url)
+        .telemetry(true)
+        .http_client(http);
+    let mut request = ChatRequest::user("unit/model", "Hello.");
+    request.call_options = CallOptions {
+        api_key: Some(private.clone()),
+        headers: [("x-team".to_owned(), private.clone())].into(),
+        ..CallOptions::default()
+    };
+    let options = &request.call_options;
+    let client = builder.clone().build().unwrap();
+    let blocking = BlockingClient::from_builder(builder.clone()).unwrap();
+    for shown in [
+        format!("{builder:?} {builder:#?}"),
+        format!("{client:?} {client:#?}"),
+        format!("{blocking:?} {blocking:#?}"),
+        format!("{options:?} {options:#?}"),
+        format!("{request:?} {request:#?}"),
+    ] {
+        assert!(!shown.contains("nobody"), "{shown}");
+        assert_eq!(shown.matches("api_key: set").count(), 2, "{shown}");
+        assert_eq!(shown.matches("\"x-team\"").count(), 2, "{shown}");
+    }
+    for shown in [format!("{builder:?}"), format!("{client:?}")] {
+        assert!(shown.contains("\"http://127.0.0.1:1/v1"), "{shown}");
+    }
+    let without = CallOptions::default();
+    assert!(format!("{without:?}").contains("api_key: not set"));
+    let none = CallOptions {
+        api_key: Some(String::new()),
+        ..without
+    };
+    assert!(format!("{none:?}").contains("api_key: empty"));
 }
 
 #[tokio::test]

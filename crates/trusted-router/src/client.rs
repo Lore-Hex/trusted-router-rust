@@ -21,6 +21,7 @@ use http::Method;
 use serde::de::DeserializeOwned;
 use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
+use std::fmt;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
@@ -36,7 +37,10 @@ pub enum Plane {
 }
 
 /// Per-call transport overrides.
-#[derive(Debug, Clone, Default)]
+///
+/// Its `Debug` form says whether an API key is set, and names the headers without their
+/// values.
+#[derive(Clone, Default)]
 pub struct CallOptions {
     /// API key override. An empty string deliberately suppresses authentication.
     pub api_key: Option<String>,
@@ -50,8 +54,53 @@ pub struct CallOptions {
     pub headers: BTreeMap<String, String>,
 }
 
+// A description can end in a log. So neither a key nor what a header says goes into one,
+// here and in the types below.
+impl fmt::Debug for CallOptions {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("CallOptions")
+            .field("api_key", &KeyIs(self.api_key.as_deref()))
+            .field("workspace_id", &self.workspace_id)
+            .field("idempotency_key", &self.idempotency_key)
+            .field("timeout", &self.timeout)
+            .field("headers", &Names(&self.headers))
+            .finish()
+    }
+}
+
+/// Whether there is an API key. An empty one turns authentication off.
+struct KeyIs<'a>(Option<&'a str>);
+
+impl fmt::Debug for KeyIs<'_> {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(match self.0 {
+            None => "not set",
+            Some("") => "empty",
+            Some(_) => "set",
+        })
+    }
+}
+
+/// The names of headers.
+struct Names<'a>(&'a BTreeMap<String, String>);
+
+impl fmt::Debug for Names<'_> {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.debug_list().entries(self.0.keys()).finish()
+    }
+}
+
+/// A base URL without a user name, a password and a query, which can be credentials.
+fn host_and_path(url: &Url) -> String {
+    format!("{}{}", url.origin().ascii_serialization(), url.path())
+}
+
 /// Builder for an asynchronous [`Client`].
-#[derive(Debug, Clone)]
+///
+/// Its `Debug` form says whether an API key is set, and names the headers without their
+/// values.
+#[derive(Clone)]
 pub struct ClientBuilder {
     pub(crate) api_key: Option<String>,
     pub(crate) api_base_url: String,
@@ -66,6 +115,31 @@ pub struct ClientBuilder {
     pub(crate) http_client: Option<reqwest::Client>,
     pub(crate) root_certificate_pems: Vec<Vec<u8>>,
     pub(crate) host_resolutions: BTreeMap<String, SocketAddr>,
+}
+
+impl fmt::Debug for ClientBuilder {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let url = |given: &str| {
+            Url::parse(given).map_or_else(|_| "not a URL".to_owned(), |url| host_and_path(&url))
+        };
+        formatter
+            .debug_struct("ClientBuilder")
+            .field("api_key", &KeyIs(self.api_key.as_deref()))
+            .field("api_base_url", &url(&self.api_base_url))
+            .field("control_base_url", &url(&self.control_base_url))
+            .field("workspace_id", &self.workspace_id)
+            .field("timeout", &self.timeout)
+            .field("max_retries", &self.max_retries)
+            .field("regional_failover", &self.regional_failover)
+            .field("telemetry", &self.telemetry)
+            .field("telemetry_sample_rate", &self.telemetry_sample_rate)
+            .field("headers", &Names(&self.headers))
+            // Its own description has the default headers in it.
+            .field("has_http_client", &self.http_client.is_some())
+            .field("root_certificates", &self.root_certificate_pems.len())
+            .field("host_resolutions", &self.host_resolutions)
+            .finish()
+    }
 }
 
 impl Default for ClientBuilder {
@@ -315,7 +389,10 @@ fn build_owned_http(
 }
 
 /// Asynchronous `TrustedRouter` SDK client.
-#[derive(Debug, Clone)]
+///
+/// Its `Debug` form says whether an API key is set, and names the headers without their
+/// values.
+#[derive(Clone)]
 pub struct Client {
     pub(crate) api_key: Option<String>,
     pub(crate) api_base_url: Url,
@@ -341,6 +418,23 @@ pub struct Client {
     /// What the SDK-owned transports are built from, for the ones that are built
     /// later: those of sealed batches.
     pub(crate) owned_transport: Arc<OwnedTransport>,
+}
+
+impl fmt::Debug for Client {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let api_base_urls: Vec<_> = self.api_base_urls.iter().map(host_and_path).collect();
+        formatter
+            .debug_struct("Client")
+            .field("api_key", &KeyIs(self.api_key.as_deref()))
+            .field("api_base_urls", &api_base_urls)
+            .field("control_base_url", &host_and_path(&self.control_base_url))
+            .field("workspace_id", &self.workspace_id)
+            .field("timeout", &self.timeout)
+            .field("max_retries", &self.max_retries)
+            .field("telemetry", &self.telemetry)
+            .field("headers", &Names(&self.headers))
+            .finish_non_exhaustive()
+    }
 }
 
 impl Client {

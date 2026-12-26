@@ -27,6 +27,12 @@
 - **Breaking:** `Error` and `ErrorKind` have a new variant. A `match` without a
   wildcard arm needs an arm for it.
 
+### Fixed
+
+- The `Debug` forms of `Client`, `ClientBuilder`, `CallOptions` and `BlockingClient` no
+  longer show the API key and the values of headers, only whether there is a key and the
+  headers' names.
+
 ## 0.5.3
 
 - The README and `PARITY.md` say that this SDK has no calls for batches, and that
