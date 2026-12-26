@@ -11,6 +11,7 @@
 //! - [`verify_gateway_attestation_document`] binds nothing, for callers that
 //!   cannot see the TLS connection (reqwest does not expose it).
 
+use crate::client::address;
 use crate::{telemetry::wire::sdk_user_agent, Error, Result};
 use constant_time_eq::constant_time_eq;
 use jsonwebtoken::{decode, decode_header, Algorithm, DecodingKey, Validation};
@@ -18,6 +19,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
+use std::fmt;
 
 /// Issuer used by Google Confidential Space attestation JWTs.
 pub const GCP_ISSUER: &str = "https://confidentialcomputing.googleapis.com";
@@ -234,7 +236,10 @@ pub fn policy_from_trust_release(
 }
 
 /// Inputs for offline or live attestation verification.
-#[derive(Debug, Clone)]
+///
+/// Its `Debug` form says whether there is an HTTP client and a TLS exporter, and shows
+/// nothing of either: a client can have credentials in its default headers.
+#[derive(Clone)]
 pub struct AttestationVerificationOptions {
     /// Policy to enforce.
     pub policy: AttestationPolicy,
@@ -255,6 +260,21 @@ pub struct AttestationVerificationOptions {
     /// is used verbatim: its redirect policy, cookie store, and default headers
     /// are an explicit caller-owned trust boundary.
     pub http_client: Option<reqwest::Client>,
+}
+
+impl fmt::Debug for AttestationVerificationOptions {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("AttestationVerificationOptions")
+            .field("policy", &self.policy)
+            .field("nonce_hex", &self.nonce_hex)
+            .field("tls_certificate_der", &self.tls_certificate_der)
+            .field("has_tls_exporter", &self.tls_exporter.is_some())
+            .field("jwks", &self.jwks)
+            .field("jwks_url", &self.jwks_url.as_deref().map(address))
+            .field("has_http_client", &self.http_client.is_some())
+            .finish()
+    }
 }
 
 /// Verified gateway attestation result.
@@ -284,7 +304,10 @@ pub struct GatewayAttestation {
 }
 
 /// Inputs for [`verify_gateway_attestation_document`].
-#[derive(Debug, Clone)]
+///
+/// Its `Debug` form says whether there is an HTTP client, and shows nothing of it: a client
+/// can have credentials in its default headers.
+#[derive(Clone)]
 pub struct DocumentVerificationOptions {
     /// Policy to enforce; it must pin an image.
     pub policy: AttestationPolicy,
@@ -297,6 +320,19 @@ pub struct DocumentVerificationOptions {
     /// Optional HTTP client for JWKS retrieval, with the same trust boundary as
     /// [`AttestationVerificationOptions::http_client`].
     pub http_client: Option<reqwest::Client>,
+}
+
+impl fmt::Debug for DocumentVerificationOptions {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("DocumentVerificationOptions")
+            .field("policy", &self.policy)
+            .field("nonce_hex", &self.nonce_hex)
+            .field("jwks", &self.jwks)
+            .field("jwks_url", &self.jwks_url.as_deref().map(address))
+            .field("has_http_client", &self.http_client.is_some())
+            .finish()
+    }
 }
 
 /// Result of [`verify_gateway_attestation_document`].

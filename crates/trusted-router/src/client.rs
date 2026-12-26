@@ -25,7 +25,7 @@ use std::fmt;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
-use url::Url;
+use url::{Position, Url};
 
 /// API plane selected for a request.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -60,7 +60,7 @@ impl fmt::Debug for CallOptions {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
             .debug_struct("CallOptions")
-            .field("api_key", &KeyIs(self.api_key.as_deref()))
+            .field("api_key", &Whether(self.api_key.as_deref()))
             .field("workspace_id", &self.workspace_id)
             .field("idempotency_key", &self.idempotency_key)
             .field("timeout", &self.timeout)
@@ -69,10 +69,11 @@ impl fmt::Debug for CallOptions {
     }
 }
 
-/// Whether there is an API key. An empty one turns authentication off.
-struct KeyIs<'a>(Option<&'a str>);
+/// Whether there is a key, a code or the like, without a word of it. An empty API key
+/// turns authentication off.
+pub(crate) struct Whether<'a>(pub(crate) Option<&'a str>);
 
-impl fmt::Debug for KeyIs<'_> {
+impl fmt::Debug for Whether<'_> {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.write_str(match self.0 {
             None => "not set",
@@ -82,18 +83,35 @@ impl fmt::Debug for KeyIs<'_> {
     }
 }
 
-/// The names of headers.
-struct Names<'a>(&'a BTreeMap<String, String>);
+/// The names of headers, or of an answer's further members.
+pub(crate) struct Names<'a, T>(pub(crate) &'a BTreeMap<String, T>);
 
-impl fmt::Debug for Names<'_> {
+impl<T> fmt::Debug for Names<'_, T> {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.debug_list().entries(self.0.keys()).finish()
     }
 }
 
-/// A base URL without a user name, a password and a query, which can be credentials.
+/// A URL up to a place in it, without the user name and the password before its host.
+fn up_to(url: &Url, place: Position) -> String {
+    let scheme = &url[..Position::BeforeUsername];
+    format!("{scheme}{}", &url[Position::BeforeHost..place])
+}
+
+/// A URL without what can be or hold a credential: user name, password, query, fragment.
 fn host_and_path(url: &Url) -> String {
-    format!("{}{}", url.origin().ascii_serialization(), url.path())
+    up_to(url, Position::AfterPath)
+}
+
+/// The same for an address as it was given.
+pub(crate) fn address(given: &str) -> String {
+    Url::parse(given).map_or_else(|_| "not a URL".to_owned(), |url| host_and_path(&url))
+}
+
+/// Of a webhook's address the host alone, since its path can be a credential too.
+pub(crate) fn host_only(given: &str) -> String {
+    let host = |url: Url| up_to(&url, Position::BeforePath);
+    Url::parse(given).map_or_else(|_| "not a URL".to_owned(), host)
 }
 
 /// Builder for an asynchronous [`Client`].
@@ -119,14 +137,11 @@ pub struct ClientBuilder {
 
 impl fmt::Debug for ClientBuilder {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let url = |given: &str| {
-            Url::parse(given).map_or_else(|_| "not a URL".to_owned(), |url| host_and_path(&url))
-        };
         formatter
             .debug_struct("ClientBuilder")
-            .field("api_key", &KeyIs(self.api_key.as_deref()))
-            .field("api_base_url", &url(&self.api_base_url))
-            .field("control_base_url", &url(&self.control_base_url))
+            .field("api_key", &Whether(self.api_key.as_deref()))
+            .field("api_base_url", &address(&self.api_base_url))
+            .field("control_base_url", &address(&self.control_base_url))
             .field("workspace_id", &self.workspace_id)
             .field("timeout", &self.timeout)
             .field("max_retries", &self.max_retries)
@@ -425,7 +440,7 @@ impl fmt::Debug for Client {
         let api_base_urls: Vec<_> = self.api_base_urls.iter().map(host_and_path).collect();
         formatter
             .debug_struct("Client")
-            .field("api_key", &KeyIs(self.api_key.as_deref()))
+            .field("api_key", &Whether(self.api_key.as_deref()))
             .field("api_base_urls", &api_base_urls)
             .field("control_base_url", &host_and_path(&self.control_base_url))
             .field("workspace_id", &self.workspace_id)

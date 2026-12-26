@@ -19,8 +19,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 use trusted_router::{
-    BlockingClient, CallOptions, ChatMessage, ChatRequest, Client, ErrorKind, ModelFilters, Plane,
-    ProviderPreferences, ResponsesRequest,
+    AttestationPolicy, AttestationVerificationOptions, BlockingClient, BroadcastDestination,
+    CallOptions, ChatMessage, ChatRequest, Client, DocumentVerificationOptions, ErrorKind,
+    ModelFilters, Plane, ProviderPreferences, ResponsesRequest,
 };
 use wiremock::matchers::{body_json, header, method, path, query_param};
 use wiremock::{Mock, MockServer, Request, ResponseTemplate};
@@ -87,6 +88,66 @@ fn no_description_has_an_api_key_or_what_a_header_says_in_it() {
         ..without
     };
     assert!(format!("{none:?}").contains("api_key: empty"));
+}
+
+/// The caller's HTTP client can have credentials in its headers, and an address in itself.
+#[test]
+fn no_description_has_a_given_http_client_or_a_credential_of_an_address_in_it() {
+    let private = ["for", "nobody", "else"].join("-");
+    let mut defaults = http::HeaderMap::new();
+    defaults.insert("x-default", private.parse().unwrap());
+    let http = reqwest::Client::builder()
+        .default_headers(defaults)
+        .build()
+        .unwrap();
+    assert!(format!("{http:?}").contains(&private));
+    let url = format!("http://user:{private}@127.0.0.1:1/keys?q={private}");
+    let live = AttestationVerificationOptions {
+        policy: AttestationPolicy::default(),
+        nonce_hex: None,
+        tls_certificate_der: None,
+        tls_exporter: Some(private.clone().into_bytes()),
+        jwks: None,
+        jwks_url: Some(url.clone()),
+        http_client: Some(http.clone()),
+    };
+    let document = DocumentVerificationOptions {
+        policy: AttestationPolicy::default(),
+        nonce_hex: "00".repeat(16),
+        jwks: None,
+        jwks_url: Some(url),
+        http_client: Some(http),
+    };
+    let destination: BroadcastDestination = serde_json::from_value(json!({
+        "id": "unit", "type": "webhook",
+        "endpoint": format!("https://user:{private}@hooks.example:8443/{private}?q={private}"),
+    }))
+    .unwrap();
+    let numbers = format!("{:?}", private.as_bytes()).replace(['[', ']', ' '], "");
+    for (shown, part) in [
+        (format!("{live:?} {live:#?}"), "\"http://127.0.0.1:1/keys\""),
+        (format!("{live:?} {live:#?}"), "has_tls_exporter: true"),
+        (format!("{live:?} {live:#?}"), "has_http_client: true"),
+        (
+            format!("{document:?} {document:#?}"),
+            "\"http://127.0.0.1:1/keys\"",
+        ),
+        (
+            format!("{document:?} {document:#?}"),
+            "has_http_client: true",
+        ),
+        (
+            format!("{destination:?} {destination:#?}"),
+            "\"https://hooks.example:8443\"",
+        ),
+    ] {
+        let dense: String = shown.split_whitespace().collect();
+        assert!(
+            !shown.contains("nobody") && !dense.contains(&numbers),
+            "{shown}"
+        );
+        assert_eq!(shown.matches(part).count(), 2, "{part}: {shown}");
+    }
 }
 
 #[tokio::test]

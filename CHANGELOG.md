@@ -32,6 +32,13 @@
 - The `Debug` forms of `Client`, `ClientBuilder`, `CallOptions` and `BlockingClient` no
   longer show the API key and the values of headers, only whether there is a key and the
   headers' names.
+- The `Debug` forms of the sign-in types no longer show the delegated key, the code, the
+  verifier, the state and who signed in: `OAuthPkcePair`, `OAuthAuthorizeOptions`,
+  `OAuthAuthorization`, `OAuthKeyExchangeRequest`, `OAuthKeyExchangeResponse`,
+  `OAuthCallback`, `OAuthLoopbackOptions` and `OAuthLoopback`.
+- The `Debug` forms of `AttestationVerificationOptions` and `DocumentVerificationOptions`
+  no longer show the HTTP client that you give, whose default headers can be credentials.
+  That of `BroadcastDestination` shows of the endpoint the host alone.
 
 ## 0.5.3
 
