@@ -9,8 +9,8 @@ use super::error::{
 use super::files::{whole_path, JobPlace};
 use super::frame::{is_pool_batch, to_base64, Suite};
 use super::hpke::Private;
-use super::job::{read_job_file, JobFile, Replaces, SealedBatchState, Stage};
-use super::json::{parse, Json, LoneSurrogate};
+use super::job::{read_job_file, HeldKey, JobFile, Replaces, SealedBatchState, Stage};
+use super::json::{parse_opened, Json};
 use super::objects::{
     finished_read, read_answer, returned_answer, summary_from_read, OneSpelling as _,
     ReturnedAnswer, MAX_CREATE_REPLY,
@@ -31,7 +31,10 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 /// What a read of a sealed job found.
-#[derive(Debug, Clone, PartialEq)]
+///
+/// Its `Debug` form shows a `status` that is no known word as `unknown`, and of
+/// `request_counts` only whether there are any.
+#[derive(Clone, PartialEq)]
 #[non_exhaustive]
 pub struct SealedBatchStatus {
     /// The batch's id.
@@ -58,6 +61,25 @@ pub struct SealedBatchStatus {
     pub retry_after: Option<Duration>,
 }
 
+// What the gateway says unsigned can hold anything, what this client sent it included.
+impl fmt::Debug for SealedBatchStatus {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let status = self.status.as_deref();
+        formatter
+            .debug_struct("SealedBatchStatus")
+            .field("id", &self.id)
+            .field("state", &self.state)
+            .field("status", &status.map(|status| named_status(Some(status))))
+            .field("ended", &self.ended)
+            .field("has_request_counts", &self.request_counts.is_some())
+            .field("summary", &self.summary)
+            .field("receipt_verified", &self.receipt_verified)
+            .field("replaced", &self.replaced)
+            .field("retry_after", &self.retry_after)
+            .finish()
+    }
+}
+
 /// One answer of a sealed batch, verified and opened.
 ///
 /// Its `Debug` form leaves out what the answer says.
@@ -66,16 +88,19 @@ pub struct SealedBatchStatus {
 pub struct SealedBatchResult {
     /// The request's position, from 0.
     pub index: usize,
-    /// Your own name for the request.
+    /// Your own name for the request, or none when `plaintext` cannot be read (see there).
     pub custom_id: Option<String>,
-    /// The response, null when the request has none.
+    /// The response. It is null when the request has none, or when `plaintext` cannot be
+    /// read.
     pub response: Value,
-    /// The request's error, null when it has none.
+    /// The request's error. It is null when the request has none, or when `plaintext`
+    /// cannot be read.
     pub error: Value,
     /// Names the run of a Pool order that gave the answer. Otherwise it is empty.
     pub run: String,
-    /// The answer as it opened. `custom_id`, `response` and `error` are read from
-    /// it.
+    /// The answer as it opened, always whole. `custom_id`, `response` and `error` are read
+    /// from it. The library cannot read it when it is no JSON, when more than 127 of its
+    /// arrays and objects are in one another, or when it has more than 32,000,000 values.
     pub plaintext: Vec<u8>,
 }
 
@@ -204,7 +229,7 @@ fn gone(answer: Answer, view: &BatchView, stage: &Stage) -> SealedBatchError {
 }
 
 /// The statuses of a job. What the gateway says is signed by nobody, so any other
-/// word goes into no error.
+/// word goes into no error and into no `Debug` form.
 fn named_status(status: Option<&str>) -> &'static str {
     const NAMED: [&str; 8] = [
         "validating",
@@ -430,9 +455,10 @@ impl Job {
             let job = self.read_file().await?;
             let answer = self.read(&job, deadline).await?;
             let place = self.place.clone();
-            let (job, answers) = aside(move || checked_answers(&place, job, &answer.body)).await?;
-            let opener = Opener::of(&job.result_key, self.result_key.as_ref(), &self.place.given)?;
-            let view = Arc::new(job.view);
+            let checked = aside(move || checked_answers(&place, job, &answer.body));
+            let (view, held, answers) = checked.await?;
+            let opener = Opener::of(&held, self.result_key.as_ref(), &self.place.given)?;
+            let view = Arc::new(view);
             for answer in answers {
                 let shared = answer_shared(&answer, &opener).await?;
                 yield if answer.ciphertext.len() > LARGE {
@@ -469,7 +495,7 @@ fn opened(
 ) -> Sealed<SealedBatchResult> {
     let plaintext = open_answer(answer, view, shared)?;
     let text = std::str::from_utf8(&plaintext).ok();
-    let item = text.and_then(|text| parse(text, LoneSurrogate::Replace));
+    let item = text.and_then(parse_opened);
     let member = |name: &str| item.as_ref().and_then(|item| item.member(name));
     let custom_id = member("custom_id").and_then(Json::text).map(str::to_owned);
     let value = |name: &str| member(name).map(Json::to_value).unwrap_or_default();
@@ -540,12 +566,13 @@ fn settled(
 }
 
 /// The answers of a finished job, once checks 1 to 3 have passed over the whole
-/// set. The job is then accepted, or was already.
+/// set, and what they were checked by. The job is then accepted, or was already, and
+/// the key that opens them is the one that its file has after that.
 fn checked_answers(
     place: &JobPlace,
     job: JobFile,
     body: &[u8],
-) -> Sealed<(JobFile, Vec<ReturnedAnswer>)> {
+) -> Sealed<(BatchView, HeldKey, Vec<ReturnedAnswer>)> {
     let document = read_answer(body, None, "read answer")?;
     if document.member("final").is_none() {
         let status = named_status(document.member("status").and_then(Json::text));
@@ -564,7 +591,11 @@ fn checked_answers(
     let checked = finished_read(&document)
         .and_then(|finished| check_answers(&finished.summary, finished.answers, &job.view));
     match checked {
-        Ok((_, answers)) => Ok((accept(place, &job.view, None)?, answers)),
+        Ok((_, answers)) => {
+            accept(place, &job.view, None)?;
+            let now = read_job_file(place, Some(&job.view.batch_id))?;
+            Ok((job.view, now.result_key, answers))
+        }
         Err(error) => {
             if error.is_format() {
                 accept_evidence(place, job, &document)?;

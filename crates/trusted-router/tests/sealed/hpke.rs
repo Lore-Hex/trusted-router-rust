@@ -176,6 +176,7 @@ fn rfc_9180_base_mode_matches_1000_encryptions_and_exports() {
             sink.write(&export(&schedule.exporter(), &source.next(), length));
         }
         assert_eq!(sink.read(16), unhex(&vector["exports_accumulated"]));
+        vector.done();
     }
     seen.is_whole(file);
 }

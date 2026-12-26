@@ -31,8 +31,9 @@ pub enum SealedBatchErrorKind {
     /// A job file that is not in its form or does not hold together, or a file
     /// of the job that is not what it has to be.
     JobFile,
-    /// The system refused something that the call needs, a file of the job most of
-    /// all. Its own error is the source of this one.
+    /// The system refused something that the call needs: to write a file of the job,
+    /// say. Its own error is the source of this one. When a file of the job cannot be
+    /// read, the kind is another and the reason `job_file_invalid` or `body_invalid`.
     System,
     /// A sealed create that did not end accepted. [`SealedBatchError::outcome`]
     /// says what is known of the batch.
@@ -161,6 +162,11 @@ pub struct ReplacedBatch {
 /// [`SealedBatchError::reason`] is the word to decide by, together with
 /// [`SealedBatchError::kind`] and [`SealedBatchError::outcome`]. The message is
 /// for people to read.
+///
+/// No message has a key in it, or anything of a request or an answer, with one
+/// exception: when the gateway found a request not valid
+/// ([`SealedBatchOutcome::Rejected`]), the message is the gateway's, and it can quote
+/// from that request. So log the reason, not the message.
 pub struct SealedBatchError {
     kind: SealedBatchErrorKind,
     reason: Cow<'static, str>,

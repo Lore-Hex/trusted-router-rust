@@ -4,7 +4,7 @@
 
 use super::support::{
     answer_opens, b64, epoch_id, fixtures, list, now, number, opener_of, signing, text, unhex,
-    unhex32, vector_bytes, vector_files, vectors, view_of, Seen, X25519, XWING,
+    unhex32, vector_bytes, vector_files, vectors, view_of, Case, Seen, X25519, XWING,
 };
 use crate::batches::error::{Sealed, SealedBatchError, SealedBatchErrorKind};
 use crate::batches::frame::{
@@ -158,7 +158,7 @@ pub(super) fn open_create(raw: &[u8], owner: &str, recipient: &PrivateHalf) -> O
     let requests = body.requests.into_iter().zip(0u32..);
     let opened = requests.map(|(mut sealed, index)| {
         let nonce = message_nonce(&schedule.base_nonce(), u128::from(index)).unwrap();
-        let aad = Aad::from(item_aad(u64::from(index)));
+        let aad = Aad::from(item_aad(u64::from(index)).unwrap());
         aead.open_in_place(Nonce::assume_unique_for_key(nonce), aad, &mut sealed)
             .ok()
             .map(|plaintext| String::from_utf8(plaintext.to_vec()).unwrap())
@@ -254,6 +254,7 @@ mod run {
                 assert_eq!(private.bytes().as_slice(), unhex(&key["private_hex"]));
                 assert_eq!(private.public().as_slice(), b64(&key["public_b64"]));
             }
+            epoch.done();
         }
     }
 
@@ -302,6 +303,7 @@ mod run {
             assert_eq!(id, text(&case["batch_id"]));
             let digest = text(&case["batch_id_input_sha256_hex"]);
             assert_eq!(id.rsplit('_').next().unwrap(), &digest[..32]);
+            case.done();
         }
     }
 
@@ -309,6 +311,7 @@ mod run {
         for entry in seen.cases("header-and-id.json", "refused_inputs") {
             assert_eq!(entry["expect"], "refused");
             assert!(frame_of(&entry["inputs"]).is_err(), "{}", entry["variant"]);
+            entry.done();
         }
     }
 
@@ -345,17 +348,20 @@ mod run {
                 pool: body.pool.map(|pool| pool.terms().unwrap()),
             };
             assert_eq!(described, header);
+            case.done();
         }
     }
 
     /// The library seals to X25519 only.
-    fn x25519_cases(seen: &Seen) -> impl Iterator<Item = Value> {
-        let cases = seen.cases("sealing.json", "cases").into_iter();
-        let cases: Vec<_> = cases
-            .filter(|case| case["recipient"]["suite"] == X25519)
-            .collect();
+    fn x25519_cases(seen: &Seen) -> Vec<Case<'_>> {
+        let to_xwing = ["managed-xwing", "pool-xwing", "managed-xwing-result-x25519"];
+        for case in list(&vectors("sealing.json")["cases"]) {
+            let is_xwing = to_xwing.contains(&text(&case["name"]));
+            assert_eq!(case["recipient"]["suite"] == XWING, is_xwing);
+        }
+        let cases = seen.cases_but("sealing.json", "cases", &to_xwing);
         assert_eq!(cases.len(), 3);
-        cases.into_iter()
+        cases
     }
 
     pub(super) fn create_bodies_are_sealed_again_with_their_randomness(seen: &Seen) {
@@ -373,7 +379,7 @@ mod run {
             let mut sealed = Vec::new();
             let mut sizes = Vec::new();
             for request in list(&case["requests"]) {
-                let aad = item_aad(number(&request["index"]));
+                let aad = item_aad(number(&request["index"])).unwrap();
                 assert_eq!(hex(&aad), text(&request["aad_hex"]));
                 let plaintext = text(&request["plaintext"]).as_bytes();
                 sizes.push(plaintext.len());
@@ -385,6 +391,7 @@ mod run {
                 (id.as_str(), body.as_str()),
                 (text(&case["batch_id"]), json)
             );
+            case.done();
         }
     }
 
@@ -408,6 +415,7 @@ mod run {
                 let found = json!({ "opens": first.is_none(), "first_failing_index": first });
                 assert_eq!(found, entry["expect"], "{}", entry["variant"]);
             }
+            case.done();
         }
     }
 
@@ -417,6 +425,7 @@ mod run {
             let expected = text(&entry["expect"]["refused"]);
             if expected != "result_key_unusable" {
                 assert_eq!(reason(body), expected, "{}", entry["variant"]);
+                entry.done();
                 continue;
             }
             let seal = body.unwrap().seal;
@@ -431,6 +440,7 @@ mod run {
                     entry["variant"]
                 );
             }
+            entry.done();
         }
     }
 
@@ -545,6 +555,7 @@ mod run {
                     entry["variant"]
                 );
             }
+            case.done();
         }
     }
 
@@ -604,6 +615,7 @@ mod run {
                 let read = reason(shown(checked, text(&entry["detail_json"])));
                 assert_eq!(read, expected, "{}", entry["variant"]);
             }
+            case.done();
         }
     }
 
@@ -630,6 +642,7 @@ mod run {
             if shown["shown"] == true {
                 assert_eq!(shown, entry["expect"], "{}", entry["variant"]);
             }
+            entry.done();
         }
     }
 
@@ -663,6 +676,7 @@ mod run {
                 }
                 read => assert_eq!(verdict(read), *expect, "{}", entry["variant"]),
             }
+            entry.done();
         }
     }
 
@@ -719,6 +733,7 @@ mod run {
                     unhex(&hpke["exporter_secret_hex"])
                 );
             }
+            case.done();
         }
     }
 
@@ -782,6 +797,7 @@ mod run {
                     }
                 }
             }
+            case.done();
         }
     }
 
@@ -796,9 +812,8 @@ mod run {
     }
 
     pub(super) fn reads_of_a_finished_job(seen: &Seen) {
-        let cases = seen.cases("answers.json", "cases");
-        for case in &cases {
-            let view = view_of_answers(case);
+        for case in seen.cases("answers.json", "cases") {
+            let view = view_of_answers(&case);
             let expected: Vec<ReturnedAnswer> = list(&case["answers"])
                 .iter()
                 .map(|answer| read_one_spelling(text(&answer["returned_json"]).as_bytes()).unwrap())
@@ -814,9 +829,11 @@ mod run {
                 let read = verdict(read_and_check(text(&entry["json"]).as_bytes(), &view));
                 assert_eq!(read, entry["expect"], "{}", entry["variant"]);
             }
+            case.done();
         }
+        let file = vectors("answers.json");
         for entry in seen.cases("answers.json", "reads_as_received") {
-            let case = cases
+            let case = list(&file["cases"])
                 .iter()
                 .find(|case| case["name"] == entry["case"])
                 .unwrap();
@@ -825,6 +842,7 @@ mod run {
                 &view_of_answers(case),
             ));
             assert_eq!(read, entry["expect"], "{}", entry["variant"]);
+            entry.done();
         }
     }
 
@@ -842,12 +860,13 @@ mod run {
         let answers = list(&read["results"]).iter();
         let answers: Vec<ReturnedAnswer> =
             answers.map(|a| rebuilt(&a.to_string()).unwrap()).collect();
-        let [opened] = &seen.cases("answers.json", "partial_read.expect.opened")[..] else {
-            panic!("one opened answer");
+        let only = |set: &str| {
+            let mut cases = seen.cases("answers.json", set);
+            assert_eq!(cases.len(), 1, "{set}");
+            cases.remove(0)
         };
-        let [reported] = &seen.cases("answers.json", "partial_read.expect.reported")[..] else {
-            panic!("one reported answer");
-        };
+        let opened = only("partial_read.expect.opened");
+        let reported = only("partial_read.expect.reported");
         check_single_answer(&answers[0], &view).unwrap();
         assert_eq!(answers[0].index, number(&opened["index"]));
         assert_eq!(answers[0].run, text(&opened["run"]));
@@ -859,6 +878,8 @@ mod run {
         for name in ["check", "reason", "index"] {
             assert_eq!(found[name], reported[name]);
         }
+        opened.done();
+        reported.done();
     }
 
     pub(super) fn names_of_a_run(seen: &Seen) {
@@ -866,6 +887,7 @@ mod run {
             let read = check_run(text(&entry["run"]), "run", false);
             let accepted = entry["expect"]["accepted"] == true;
             assert_eq!(read.is_ok(), accepted, "{}", entry["variant"]);
+            entry.done();
         }
     }
 
@@ -909,6 +931,7 @@ mod run {
                 "final summary" => spells::<FinalSummary>(&entry),
                 other => panic!("{other} is not known here"),
             }
+            entry.done();
         }
     }
 }

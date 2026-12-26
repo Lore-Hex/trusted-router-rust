@@ -132,6 +132,19 @@ impl Key {
 
 // --- the authority ---
 
+/// What can be wrong with a signature in a bundle.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Wrong {
+    /// The certificate log's timestamp is over something else.
+    Timestamp,
+    /// The certificate has no timestamp of that log.
+    NoTimestamp,
+    /// The signature is over other bytes than the list's.
+    Signature,
+    /// The log entry records another signature of the same key over the same list.
+    LoggedSignature,
+}
+
 /// How a bundle is made. What is not said is as it should be.
 #[derive(Clone, Copy)]
 pub(super) struct Making<'a> {
@@ -143,9 +156,9 @@ pub(super) struct Making<'a> {
     /// The names in the signing certificate, in place of the identity alone.
     pub(super) names: Option<&'a [Vec<u8>]>,
     pub(super) issuer: &'a str,
-    pub(super) broken_timestamp: bool,
-    pub(super) without_timestamp: bool,
-    pub(super) broken_signature: bool,
+    pub(super) wrong: Option<Wrong>,
+    /// The other leaf of a log with two, and what the proof of inclusion says that it is.
+    pub(super) other_leaf: Option<[[u8; 32]; 2]>,
     /// The certificate that the log entry records.
     pub(super) recorded: Option<&'a [u8]>,
     /// The bytes that the log entry is about.
@@ -160,9 +173,8 @@ impl Default for Making<'_> {
             identity: SIGNER,
             names: None,
             issuer: ISSUER,
-            broken_timestamp: false,
-            without_timestamp: false,
-            broken_signature: false,
+            wrong: None,
+            other_leaf: None,
             recorded: None,
             logged: None,
         }
@@ -320,7 +332,7 @@ impl Authority {
         };
         // The log signs the certificate as it is before its timestamps are added.
         let (before, without) = self.certificate(&parts);
-        if making.without_timestamp {
+        if making.wrong == Some(Wrong::NoTimestamp) {
             return (key, without);
         }
         let stamp = (at * 1000).to_be_bytes();
@@ -336,7 +348,7 @@ impl Authority {
             &[0, 0],
         ]
         .concat();
-        if making.broken_timestamp {
+        if making.wrong == Some(Wrong::Timestamp) {
             covered.push(1);
         }
         let log = sha256(&self.ct.spki());
@@ -354,12 +366,19 @@ impl Authority {
     pub(super) fn bundle(&self, list: &[u8], making: &Making<'_>) -> Value {
         let (key, certificate) = self.signer(making);
         let changed = [list, b"x"].concat();
-        let covered = if making.broken_signature {
+        let covered = if making.wrong == Some(Wrong::Signature) {
             &changed
         } else {
             list
         };
         let signature = to_b64(key.sign(covered));
+        let logged_signature = if making.wrong == Some(Wrong::LoggedSignature) {
+            let another = to_b64(key.sign(covered));
+            assert_ne!(another, signature); // each has a random number in it
+            another
+        } else {
+            signature.clone()
+        };
         let recorded = pem("CERTIFICATE", making.recorded.unwrap_or(&certificate));
         let logged = hex(&sha256(making.logged.unwrap_or(list)));
         // Both logs sign JSON with sorted members.
@@ -368,14 +387,22 @@ impl Authority {
             "spec": {
                 "data": { "hash": { "algorithm": "sha256", "value": logged } },
                 "signature": {
-                    "content": signature, "publicKey": { "content": to_b64(recorded) },
+                    "content": logged_signature, "publicKey": { "content": to_b64(recorded) },
                 },
             },
         });
         let body = body.to_string().into_bytes();
         let log = sha256(&self.log.spki());
-        let root = to_b64(sha256(&[&[0], &body[..]].concat()));
-        let note = format!("test.invalid\n1\n{root}\n");
+        let leaf = sha256(&[&[0], &body[..]].concat());
+        let (root, size, siblings) = match &making.other_leaf {
+            None => (leaf, "1", Vec::new()),
+            Some([other, said]) => {
+                let root = sha256(&[&[1], &leaf[..], other].concat());
+                (root, "2", vec![to_b64(said)])
+            }
+        };
+        let root = to_b64(root);
+        let note = format!("test.invalid\n{size}\n{root}\n");
         let mark = [&log[..4], &self.log.sign(note.as_bytes())].concat();
         let checkpoint = format!("{note}\n\u{2014} test.invalid {}\n", to_b64(mark));
         let promise = json!({
@@ -392,7 +419,8 @@ impl Authority {
                     "integratedTime": making.at.to_string(),
                     "inclusionPromise": { "signedEntryTimestamp": to_b64(promise) },
                     "inclusionProof": {
-                        "logIndex": "0", "rootHash": root, "treeSize": "1", "hashes": [],
+                        "logIndex": "0", "rootHash": root, "treeSize": size,
+                        "hashes": siblings,
                         "checkpoint": { "envelope": checkpoint },
                     },
                     "canonicalizedBody": to_b64(&body),

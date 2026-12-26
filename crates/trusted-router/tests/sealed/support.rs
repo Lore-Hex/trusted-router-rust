@@ -16,6 +16,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error as _;
 use std::fs;
 use std::future::Future;
+use std::ops::Deref;
 use std::path::PathBuf;
 
 pub(super) const X25519: &str = "x25519-hkdf-sha256-aes-256-gcm";
@@ -264,19 +265,46 @@ fn case_sets(value: &Value, path: &str, sets: &mut BTreeMap<String, BTreeSet<Str
     }
 }
 
-/// The cases that were run, by file and set.
+/// The cases that were taken, by file and set, each with how many times it was taken and
+/// not run.
 #[derive(Default)]
-pub(super) struct Seen(RefCell<BTreeMap<(String, String), BTreeSet<String>>>);
+pub(super) struct Seen(RefCell<BTreeMap<(String, String), BTreeMap<String, usize>>>);
+
+/// One case of a set. It counts as run once the test says that it is done with it.
+pub(super) struct Case<'a> {
+    value: Value,
+    set: (String, String),
+    id: String,
+    seen: &'a Seen,
+}
+
+impl Case<'_> {
+    pub(super) fn done(self) {
+        let mut sets = self.seen.0.borrow_mut();
+        let left = sets
+            .get_mut(&self.set)
+            .and_then(|set| set.get_mut(&self.id));
+        *left.unwrap() -= 1;
+    }
+}
+
+impl Deref for Case<'_> {
+    type Target = Value;
+
+    fn deref(&self) -> &Value {
+        &self.value
+    }
+}
 
 impl Seen {
     /// Every case of a set, to be run.
-    pub(super) fn cases(&self, file: &str, path: &str) -> Vec<Value> {
+    pub(super) fn cases(&self, file: &str, path: &str) -> Vec<Case<'_>> {
         self.cases_but(file, path, &[])
     }
 
     /// Every case of a set but the named ones, which this library has nothing to
     /// do with.
-    pub(super) fn cases_but(&self, file: &str, path: &str, left_out: &[&str]) -> Vec<Value> {
+    pub(super) fn cases_but(&self, file: &str, path: &str, left_out: &[&str]) -> Vec<Case<'_>> {
         let whole = vectors(file);
         let cases = path.split('.').fold(&whole, |value, part| &value[part]);
         let ids = case_ids(cases);
@@ -292,27 +320,71 @@ impl Seen {
             Value::Array(entries) => entries.clone(),
             cases => cases.as_object().unwrap().values().cloned().collect(),
         };
-        let run = entries.into_iter().zip(&ids);
-        let run = run
-            .filter(|(_, id)| !is_left_out(id))
-            .map(|(entry, _)| entry)
-            .collect();
-        let key = (file.to_owned(), path.to_owned());
-        self.0.borrow_mut().entry(key).or_default().extend(ids);
+        let set = (file.to_owned(), path.to_owned());
+        let mut sets = self.0.borrow_mut();
+        let taken = sets.entry(set.clone()).or_default();
+        let mut run = Vec::new();
+        for (value, id) in entries.into_iter().zip(ids) {
+            let left = taken.entry(id.clone()).or_default();
+            if is_left_out(&id) {
+                continue;
+            }
+            *left += 1;
+            let (set, seen) = (set.clone(), self);
+            run.push(Case {
+                value,
+                set,
+                id,
+                seen,
+            });
+        }
         run
     }
 
-    /// Fails unless every case of every set of the file was run.
-    pub(super) fn is_whole(&self, file: &str) {
+    /// The cases of the file that nobody took, and those that a test took and did not run.
+    pub(super) fn not_run(&self, file: &str) -> Vec<String> {
         let mut sets = BTreeMap::new();
         case_sets(&vectors(file), "", &mut sets);
-        let seen: BTreeMap<_, _> = self
-            .0
-            .borrow()
+        let taken = self.0.borrow();
+        let known = |(of, path): &(String, String)| of != file || sets.contains_key(path);
+        assert!(taken.keys().all(known), "{file}: a set that is not found");
+        let cases = sets
             .iter()
-            .filter(|((of, _), _)| of == file)
-            .map(|((_, path), ids)| (path.clone(), ids.clone()))
-            .collect();
-        assert_eq!(seen, sets, "{file}: a set or a case is not run");
+            .flat_map(|(path, ids)| ids.iter().map(move |id| (path, id)));
+        cases
+            .filter(|(path, id)| {
+                let set = taken.get(&(file.to_owned(), (*path).clone()));
+                set.and_then(|set| set.get(*id)) != Some(&0)
+            })
+            .map(|(path, id)| format!("{path} {id}"))
+            .collect()
     }
+
+    /// Fails unless every case of every set of the file was run, each time that it was
+    /// taken.
+    pub(super) fn is_whole(&self, file: &str) {
+        let not_run = self.not_run(file);
+        assert_eq!(not_run, Vec::<String>::new(), "{file}: not run");
+    }
+}
+
+#[test]
+fn a_case_that_a_test_does_not_run_is_noticed() {
+    const FILE: &str = "job-file.json";
+    let nobody = Seen::default().not_run(FILE);
+    assert!(nobody.len() > 20, "{nobody:?}");
+    let seen = Seen::default();
+    // One is left out of an otherwise whole set, by a test that has just taken it.
+    let mut cases = seen.cases(FILE, "cases");
+    assert_eq!(cases.len(), nobody.len());
+    let last = cases.pop().unwrap();
+    cases.into_iter().for_each(Case::done);
+    assert_eq!(seen.not_run(FILE), [format!("cases {}", last.id)]);
+    last.done();
+    seen.is_whole(FILE);
+    // It has to run each time that the set is taken.
+    let mut again = seen.cases(FILE, "cases").into_iter();
+    drop(again.next());
+    again.for_each(Case::done);
+    assert_eq!(seen.not_run(FILE), nobody[..1]);
 }

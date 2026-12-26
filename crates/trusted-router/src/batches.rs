@@ -459,9 +459,11 @@ impl Batches {
     /// place the order is over (one hour from the create, or `finish_within` if that is
     /// shorter), the job ends as `expired`. Neither costs anything.
     ///
-    /// **Dropping the call** ends it, and nothing more is sent for it. Before the job file is
-    /// written that leaves no file. After it both files stay: if the create had gone out, the
-    /// batch may exist, and a create from the job file goes on with it.
+    /// **Dropping the call** ends it, and nothing more is sent for it. What it has begun to
+    /// do with the files is still done to its end. So there is either no file or both, and
+    /// then a create from the job file goes on with the job, whose body may have gone out
+    /// already. An acceptance that was being saved is saved, and then the stored body is
+    /// gone.
     ///
     /// The batch belongs to the client's API key: a client with another one cannot read it.
     pub async fn create(&self, batch: impl Into<SealedBatchCreate>) -> Result<SealedBatchJob> {
@@ -553,14 +555,20 @@ impl Batches {
 
     /// Makes an unsealed batch: no job file and no seal. Gives the batch object.
     ///
-    /// The create goes out once. One that ends without an answer is not sent again, since
-    /// the gateway may have taken it.
+    /// The library sends the create once. One that ends without an answer is not sent again,
+    /// since the gateway may have taken it.
+    ///
+    /// The call goes through the client like any other, not over the connections that sealed
+    /// batches have. An HTTP client that you gave it
+    /// ([`ClientBuilder::http_client`](crate::ClientBuilder::http_client)) does with this
+    /// call what it does with others: it may follow a redirect, say.
     pub async fn create_unsealed(&self, batch: UnsealedBatch) -> Result<Map<String, Value>> {
         let body = Value::Object(batch.body()?);
         self.unsealed(Method::POST, "", Some(body)).await
     }
 
-    /// An unsealed batch by its id, with its results once it has ended.
+    /// An unsealed batch by its id, with its results once it has ended. The call goes through
+    /// the client as [`Batches::create_unsealed`] does.
     pub async fn retrieve_unsealed(&self, id: &str) -> Result<Map<String, Value>> {
         // Nothing but an id goes into the path.
         if check_batch_id(id, "id").is_err() {
@@ -569,9 +577,9 @@ impl Batches {
         self.unsealed(Method::GET, &format!("/{id}"), None).await
     }
 
-    /// One call of the plain batch API. It goes to the API host that the client was made
-    /// with and to no other, since a batch is where it was made. Telemetry sees nothing
-    /// of it.
+    /// One call of the plain batch API. The library sends it to the API host that the client
+    /// was made with and to no other, since a batch is where it was made. Telemetry sees
+    /// nothing of it.
     async fn unsealed(
         &self,
         method: Method,
@@ -619,8 +627,8 @@ async fn old_place(given: PathBuf) -> Sealed<JobPlace> {
 /// A sealed batch, by its job file.
 ///
 /// Its clones are one job. A call that is dropped before it is done sends nothing
-/// more and leaves the job file as good as it was: go on with another call, or open
-/// the file again.
+/// more. What it has begun to save in the job file is saved, and the file is as good as
+/// it was: go on with another call, or open it again.
 #[derive(Clone)]
 pub struct SealedBatchJob {
     job: Arc<Job>,

@@ -73,6 +73,7 @@ fn every_shared_job_file_is_read_or_refused_as_it_says() {
             );
             assert_eq!(said(decoded), expected, "{name}");
             unavailable += 1;
+            case.done();
             continue;
         }
         let expect = &case["expect"];
@@ -82,6 +83,7 @@ fn every_shared_job_file_is_read_or_refused_as_it_says() {
                 job_file(reason_of(text(&expect["rule"]))),
                 "{name}"
             );
+            case.done();
             continue;
         }
         let job = decoded.unwrap_or_else(|error| panic!("{name}: {error}"));
@@ -93,6 +95,7 @@ fn every_shared_job_file_is_read_or_refused_as_it_says() {
         assert_eq!(*encode_job_file(&job), *written, "{name}");
         assert_eq!(job_file_bytes(&job).unwrap(), encode_job_file(&job));
         answer_opens(&case, &job, name);
+        case.done();
     }
     assert_eq!(unavailable, 5);
     seen.is_whole("job-file.json");

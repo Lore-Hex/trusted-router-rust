@@ -1,7 +1,7 @@
 //! The custody list: its bundle's form, what a signature has to say, the choice
 //! between the two hosts' lists, and the history of accepted ones.
 
-use super::authority::{domain, uri, Authority, Making};
+use super::authority::{domain, uri, Authority, Making, Wrong};
 use super::evidence::{from, own_list};
 use super::holder::{bytes_of, edited, Holder, NOW};
 use super::hosts::{verifier, AUTHORITY};
@@ -262,8 +262,14 @@ pub(super) fn signed_well(list: &[u8], at: u64) -> Vec<Pair> {
         at,
         ..Making::default()
     };
-    let pairs = edits.map(|edit| AUTHORITY.pair_with(list, &making, edit));
-    pairs.into()
+    let mut pairs = Vec::from(edits.map(|edit| AUTHORITY.pair_with(list, &making, edit)));
+    // In a log with another entry beside it.
+    let beside = Making {
+        other_leaf: Some([[7; 32]; 2]),
+        ..making
+    };
+    pairs.push(AUTHORITY.pair_with(list, &beside, |_| ()));
+    pairs
 }
 
 #[test]
@@ -292,21 +298,21 @@ pub(super) fn signed_wrongly(list: &[u8], at: u64) -> Vec<(&'static str, Pair)> 
         (
             "over other bytes",
             Making {
-                broken_signature: true,
+                wrong: Some(Wrong::Signature),
                 ..own
             },
         ),
         (
             "whose certificate the certificate log did not sign",
             Making {
-                broken_timestamp: true,
+                wrong: Some(Wrong::Timestamp),
                 ..own
             },
         ),
         (
             "whose certificate has no timestamp of that log",
             Making {
-                without_timestamp: true,
+                wrong: Some(Wrong::NoTimestamp),
                 ..own
             },
         ),
@@ -338,6 +344,20 @@ pub(super) fn signed_wrongly(list: &[u8], at: u64) -> Vec<(&'static str, Pair)> 
             "whose log entry is of other bytes",
             Making {
                 logged: Some(&more),
+                ..own
+            },
+        ),
+        (
+            "whose log entry records another signature",
+            Making {
+                wrong: Some(Wrong::LoggedSignature),
+                ..own
+            },
+        ),
+        (
+            "whose proof does not lead to the log's root",
+            Making {
+                other_leaf: Some([[7; 32], [8; 32]]),
                 ..own
             },
         ),
@@ -624,6 +644,7 @@ pub(super) fn every_shared_key_check(root: &Root) {
                 entry["integratedTime"],
                 expect["integrated_time"].to_string()
             );
+            case.done();
             continue;
         }
         // Another client's names for the same refusals.
@@ -637,6 +658,7 @@ pub(super) fn every_shared_key_check(root: &Root) {
         };
         let step = u8::try_from(number(&expect["check"])).unwrap();
         refused(name, step, reason, check());
+        case.done();
     }
     seen.is_whole(KEY_CHECKS);
 }

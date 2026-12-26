@@ -137,6 +137,10 @@ fn bits_of(number: &[u8]) -> usize {
 
 /// Whether the key that the token's header names signed the token. The key comes
 /// from the key set, and never from the token.
+///
+/// The rule on its size takes up to 16,384 bits, as in the other client libraries. But
+/// `ring` verifies up to 8,192, so with a key between the two no signature verifies, and
+/// the token is refused as `invalid_signature`.
 fn rsa_verifies(key_set: &Json<'_>, kid: &str, signed: &str, signature: &str) -> Sealed<bool> {
     let keys = within(key_set, &["keys"])
         .and_then(Json::list)

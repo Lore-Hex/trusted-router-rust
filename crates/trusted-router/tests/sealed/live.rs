@@ -304,7 +304,7 @@ async fn a_request_goes_to_the_one_host_that_the_client_was_made_with() {
         let first = Server::new(vec![Play::Say(http(503, "", b""))]);
         let other = Server::new(Vec::new());
         let mut client = client(&first).max_retries(3).build().unwrap();
-        let bases = [&other, &first].map(|server| server.url("/v1/").parse().unwrap());
+        let bases = [&other, &first, &other].map(|server| server.url("/v1/").parse().unwrap());
         client.api_base_urls = bases.to_vec();
         let reply = Live::new(client).ask(&request).await;
         assert_eq!(reply.unwrap().status, 503);

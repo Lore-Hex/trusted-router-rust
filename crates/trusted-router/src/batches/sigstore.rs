@@ -37,17 +37,15 @@ impl Sigstore for Packages {
             let config = TufConfig::production()
                 .without_cache()
                 .with_http_client(connections);
-            verifier(&TrustedRoot::from_tuf(config).await.ok()?)
+            let root = TrustedRoot::from_tuf(config).await.ok()?;
+            let verifier: Arc<dyn BundleVerifier> = Arc::new(RootVerifier::of(&root)?);
+            Some(verifier)
         })
     }
 
     fn packaged_root(&self) -> Option<Arc<dyn BundleVerifier>> {
-        verifier(&TrustedRoot::from_embedded(SigstoreInstance::PublicGood).ok()?)
+        Some(Arc::new(RootVerifier::packaged()?))
     }
-}
-
-fn verifier(root: &TrustedRoot) -> Option<Arc<dyn BundleVerifier>> {
-    Some(Arc::new(RootVerifier::of(root)?))
 }
 
 /// The package's verifier, which goes by one root.
@@ -56,6 +54,11 @@ pub(super) struct RootVerifier(Verifier);
 impl RootVerifier {
     pub(super) fn of(root: &TrustedRoot) -> Option<Self> {
         Verifier::new(root).ok().map(Self)
+    }
+
+    /// By the root of the public instance that is compiled into the package.
+    pub(super) fn packaged() -> Option<Self> {
+        Self::of(&TrustedRoot::from_embedded(SigstoreInstance::PublicGood).ok()?)
     }
 
     /// What the bundle says, once the package has verified all of it for these bytes:

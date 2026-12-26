@@ -35,6 +35,18 @@ jobs:
         run: |
           cargo clippy -p trusted-router --all-targets -- -D warnings
           cargo test -p trusted-router --lib batches
+      # The shared evidence for a sealing key is of 28 January 2027, and Sigstore's own
+      # packages go by the system's clock. Here it is after that day.
+      - name: Test with Sigstore's packages on a later day
+        if: runner.os == 'Linux'
+        env:
+          # Cargo starts the tests with this, so the clock is moved for them alone.
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER: faketime 2027-02-01
+          TRUSTEDROUTER_TEST_LATER_DAY: "1"
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes faketime
+          cargo test -p trusted-router --all-features --lib batches::tests::sigstore
       - name: Boundary mutation gate
         run: |
           python scripts/test_mutation_check.py

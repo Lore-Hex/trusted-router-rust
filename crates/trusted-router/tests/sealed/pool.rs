@@ -127,11 +127,11 @@ async fn a_pool_job_that_the_gateway_made_is_sent_followed_and_read() {
     let cases = seen.cases(FILE, "cases");
     let suites = cases.iter().map(|case| text(&case["result_key"]["suite"]));
     assert_eq!(suites.collect::<Vec<_>>(), [X25519, XWING]);
-    for case in &cases {
+    for case in cases {
         // Without ML-KEM-768 the library opens no answer to the other suite. With the key
         // kept elsewhere it takes every other step.
         let opens = text(&case["result_key"]["suite"]) == X25519;
-        let (world, client) = held(case, (!opens).then_some("kept elsewhere"));
+        let (world, client) = held(&case, (!opens).then_some("kept elsewhere"));
         let id = text(&case["batch_id"]);
         let says = |status: u16, member: &str| reply(status, text(&case[member]));
         let opened = || client.open(world.file());
@@ -181,7 +181,7 @@ async fn a_pool_job_that_the_gateway_made_is_sent_followed_and_read() {
         let status = opened().await.unwrap().wait(HOUR).await.unwrap();
         assert_eq!((status.ended, world.gateway().pauses.len()), (true, 1));
         assert_eq!(status.status.as_deref(), expect["status"].as_str());
-        assert_eq!(status.summary, Some(summary_of(case)));
+        assert_eq!(status.summary, Some(summary_of(&case)));
 
         // One answer for each request, from the run that the summary names for it.
         let finished = says(200, "read_response_json");
@@ -224,7 +224,7 @@ async fn a_pool_job_that_the_gateway_made_is_sent_followed_and_read() {
         let saved = text(&case["read_response_json"]);
         assert_eq!(
             opened().await.unwrap().verify(saved).await.unwrap(),
-            summary_of(case)
+            summary_of(&case)
         );
 
         // Each read names the batch, and gives both of its sealed headers.
@@ -245,6 +245,7 @@ async fn a_pool_job_that_the_gateway_made_is_sent_followed_and_read() {
             );
         }
         assert_eq!(world.gateway().asked.len(), 5);
+        case.done();
     }
     seen.is_whole(FILE);
 }

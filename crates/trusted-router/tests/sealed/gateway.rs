@@ -733,7 +733,7 @@ impl World {
         let frame = CreateFrame::new(header, sealing.pool).unwrap();
         let mut sender = Sender::begin(&epoch.recipient.public(), frame.header()).unwrap();
         let sealed = requests.iter().enumerate().map(|(index, request)| {
-            let aad = item_aad(index as u64);
+            let aad = item_aad(index as u64).unwrap();
             sender.seal(&aad, request).unwrap()
         });
         let sealed: Vec<_> = sealed.collect();

@@ -242,12 +242,8 @@ impl Checker {
 
 /// The sources in production. A fetch takes no setting of the client and no proxy from
 /// the environment. It follows no redirect, sends no credential and no cookie, and has a
-/// connection of its own.
-///
-/// Its certificates are checked against the authorities that are compiled in. In a build
-/// where something turns on `reqwest`'s feature `rustls-tls-native-roots`, the system's
-/// authorities count too, and `SSL_CERT_FILE` can name those: cargo joins the features of
-/// a build, and a client cannot tell.
+/// connection of its own. Its certificates are checked against the authorities that are
+/// compiled in, whatever features of `reqwest` the program turns on.
 pub(super) struct Network {
     connections: Option<reqwest::Client>,
 }
@@ -264,6 +260,10 @@ pub(super) fn connections() -> Option<reqwest::ClientBuilder> {
     Some(
         builder
             .use_rustls_tls()
+            // No authorities but the compiled-in ones: the first line turns off those of
+            // the system too, in a build that has them.
+            .tls_built_in_root_certs(false)
+            .tls_built_in_webpki_certs(true)
             .no_proxy()
             .http1_only()
             .pool_max_idle_per_host(0)

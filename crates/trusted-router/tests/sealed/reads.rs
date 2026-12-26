@@ -167,6 +167,42 @@ async fn a_finished_jobs_status_is_the_one_of_its_signed_summary() {
     assert_eq!(status.summary, Some(expected));
 }
 
+/// What the gateway says unsigned can hold anything, so the description leaves it out. The
+/// fields have it as it came.
+#[tokio::test]
+async fn a_status_is_described_without_what_nobody_signed() {
+    let Given { world, job, batch } = accepted().await;
+    let said = format!("unit words {CALLER}");
+    let counts = json!({ "total": 3, "note": said });
+    let mut running = batch.running();
+    running["status"] = said.clone().into();
+    let mut finished = batch.finished();
+    for document in [&mut running, &mut finished] {
+        document["request_counts"] = counts.clone();
+        world.gateway().reads_as(document);
+    }
+    for (status, named) in [(&*said, "unknown"), ("completed", "completed")] {
+        let found = job.refresh().await.unwrap();
+        assert_eq!(found.status.as_deref(), Some(status));
+        assert_eq!(found.request_counts.as_ref(), Some(&counts));
+        for shown in [format!("{found:?}"), format!("{found:#?}")] {
+            assert!(!shown.contains("unit words"), "{shown}");
+            assert!(
+                !shown.contains(CALLER) && !shown.contains("total"),
+                "{shown}"
+            );
+            assert!(shown.contains("has_request_counts: true"), "{shown}");
+            assert!(shown.contains(&format!("\"{named}\"")), "{shown}");
+        }
+    }
+    let mut without = batch.running();
+    without.as_object_mut().unwrap().remove("request_counts");
+    world.gateway().reads_as(&without);
+    let shown = format!("{:?}", job.refresh().await.unwrap());
+    let expected = r#"status: Some("in_progress"), ended: false, has_request_counts: false,"#;
+    assert!(shown.contains(expected), "{shown}");
+}
+
 #[tokio::test]
 async fn a_read_settles_a_create_whose_outcome_was_not_known() {
     for ended in [false, true] {
@@ -688,6 +724,79 @@ async fn an_answer_that_is_no_result_object_is_given_as_it_opened() {
     );
 }
 
+/// What the library cannot read is in `plaintext` all the same.
+#[tokio::test]
+async fn an_answer_that_is_no_json_or_nests_too_deep_is_given_as_it_opened() {
+    let Given { world, job, batch } = accepted().await;
+    let nested = |depth: usize| {
+        let (open, close) = ("[".repeat(depth), "]".repeat(depth));
+        format!(r#"{{"custom_id":"deep","response":1,"error":{open}{close}}}"#)
+    };
+    // The object is one of the 127.
+    let texts = ["no JSON".to_owned(), nested(127), nested(126)];
+    let answers = texts.iter().enumerate().map(|(index, text)| {
+        let plaintext = Some(text.as_str());
+        batch.answer_with(
+            index,
+            &Instead {
+                plaintext,
+                ..Instead::default()
+            },
+        )
+    });
+    let answers = answers.collect();
+    world
+        .gateway()
+        .reads_as(&batch.finished_with(batch.summary(), answers));
+    let results = all(&job).await.unwrap();
+    for (result, text) in results.iter().zip(&texts) {
+        assert_eq!(result.plaintext, text.as_bytes());
+    }
+    for result in &results[..2] {
+        let read = (&result.custom_id, &result.response, &result.error);
+        assert_eq!(read, (&None, &Value::Null, &Value::Null));
+    }
+    assert_eq!(results[2].custom_id.as_deref(), Some("deep"));
+    assert!(results[2].response == 1 && results[2].error.is_array());
+}
+
+/// As every other reader of numbers has them, to the last digit.
+#[tokio::test]
+async fn the_numbers_of_an_answer_and_of_the_counts_are_the_nearest() {
+    let Given { world, job, batch } = accepted().await;
+    let numbers = "[2.23456789123456789,9007199254740993,18446744073709551616,1e400]";
+    let nearest = json!([
+        2.234_567_891_234_567_7,
+        9_007_199_254_740_993_u64,
+        2_f64.powi(64),
+        null
+    ]);
+    let running = batch.running().to_string();
+    let counts = running.replace(r#""completed":0"#, &format!(r#""completed":{numbers}"#));
+    assert_ne!(counts, running);
+    world.gateway().reads(|_, _| reply(200, counts));
+    let counts = job.refresh().await.unwrap().request_counts.unwrap();
+    assert_eq!(counts["completed"], nearest);
+    let said = format!(r#"{{"response":{numbers},"error":{numbers}}}"#);
+    let instead = Instead {
+        plaintext: Some(&said),
+        ..Instead::default()
+    };
+    let answers = vec![
+        batch.answer_with(0, &instead),
+        batch.answer(1),
+        batch.answer(2),
+    ];
+    world
+        .gateway()
+        .reads_as(&batch.finished_with(batch.summary(), answers));
+    let results = all(&job).await.unwrap();
+    assert_eq!(
+        (&results[0].response, &results[0].error),
+        (&nearest, &nearest)
+    );
+}
+
 #[tokio::test]
 async fn a_large_answer_is_opened_like_a_small_one() {
     let Given { world, job, batch } = accepted().await;
@@ -863,6 +972,60 @@ async fn a_result_key_kept_elsewhere_opens_the_answers_and_is_asked_for_when_it_
     assert_eq!(error.path(), Some(world.file().as_path()));
     let open = world.client().open_with_result_key(world.file(), key).await;
     assert_eq!(all(&open.unwrap()).await.unwrap().len(), 3);
+}
+
+#[tokio::test]
+async fn a_result_key_of_a_suite_that_nobody_knows_opens_no_answer() {
+    let mut key = key_store();
+    let sealing = Sealing {
+        result_key: Some(&key),
+        ..Sealing::default()
+    };
+    let Given { world, batch, .. } = given(sealing).await;
+    batch.ends(true);
+    key.suite = "unit";
+    let open = world
+        .client()
+        .open_with_result_key(world.file(), Arc::new(key))
+        .await;
+    let error = refused(all(&open.unwrap()).await);
+    let found = (error.kind(), error.reason());
+    assert_eq!(found, (SealedBatchErrorKind::Format, "unknown_suite"));
+}
+
+/// The job file is read again once it says that the job is accepted, and the key that it
+/// has then is the one that opens the answers.
+#[tokio::test]
+async fn the_answers_are_opened_with_the_key_that_the_job_file_has_in_the_end() {
+    for (has_body, removed) in [(true, false), (false, false), (false, true)] {
+        let Given { world, job, batch } = given(unsettled()).await;
+        batch.ends(true);
+        if !has_body {
+            fs::remove_file(world.body()).unwrap();
+        }
+        let file = world.file();
+        let changed = world.folder.before(Step::SyncFolder, 1, move |_| {
+            let stored = fs::read(&file).unwrap();
+            let mut stored: Value = serde_json::from_slice(&stored).unwrap();
+            assert_eq!(stored["state"], "accepted");
+            if removed {
+                return fs::remove_file(&file).unwrap();
+            }
+            let key = stored["result_key"].as_object_mut().unwrap();
+            key.remove("private_seed").unwrap();
+            key.insert("external".to_owned(), "unit".into());
+            fs::write(&file, stored.to_string()).unwrap();
+        });
+        let error = refused(all(&job).await);
+        assert!(changed.load(Ordering::SeqCst) >= 1);
+        let expected = if removed {
+            "job_file_missing"
+        } else {
+            "result_key_missing"
+        };
+        assert_eq!(error.reason(), expected, "{has_body}");
+        assert!(!world.body().exists());
+    }
 }
 
 #[tokio::test]

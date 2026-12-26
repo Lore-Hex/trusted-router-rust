@@ -390,7 +390,7 @@ impl Prepared {
         // One sender for the whole batch: request `i` is its message `i`.
         let mut sealed = Vec::with_capacity(plaintexts.len());
         for (index, plaintext) in (0..).zip(&plaintexts) {
-            let message = sender.seal(&item_aad(index), plaintext);
+            let message = sender.seal(&item_aad(index)?, plaintext);
             let message = message.map_err(|Refused| {
                 let why = "a request that could not be sealed";
                 invalid_request(why).at_index(index)

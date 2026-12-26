@@ -10,7 +10,7 @@
 //! A text that is not JSON gives `None`. Nothing of it goes into an error: it
 //! may be an opened answer or a job file.
 
-use serde_json::Value;
+use serde_json::{Number, Value};
 use std::borrow::Cow;
 use std::collections::HashSet;
 use std::fmt;
@@ -18,6 +18,14 @@ use std::fmt;
 /// How deep the containers of a text may nest. It bounds the recursion here and
 /// when a value is dropped, and it is what `serde_json` allows.
 const MAX_DEPTH: usize = 127;
+
+/// How many values a text may have, other than an opened answer. Each takes far more
+/// memory than the byte or two that can spell it. A read of 50,000 answers has fewer
+/// than 500,000.
+pub(super) const MAX_VALUES: usize = 1_000_000;
+
+/// The same for an opened answer: a long list of embeddings has millions of numbers.
+pub(super) const MAX_OPENED_VALUES: usize = 32_000_000;
 
 /// 2^53. Every whole number of these formats is at most this one, so that every
 /// JSON reader keeps it exactly.
@@ -66,9 +74,25 @@ impl fmt::Debug for Json<'_> {
     }
 }
 
-/// Reads one JSON value with nothing but white space around it.
+/// Reads one JSON value with nothing but white space around it. One that nests too deep
+/// or has too many values in it is not read either.
 pub(super) fn parse(text: &str, lone: LoneSurrogate) -> Option<Json<'_>> {
-    let mut reader = Reader { text, at: 0, lone };
+    parse_within(text, lone, MAX_VALUES)
+}
+
+/// The same for an answer that was opened.
+pub(super) fn parse_opened(text: &str) -> Option<Json<'_>> {
+    parse_within(text, LoneSurrogate::Replace, MAX_OPENED_VALUES)
+}
+
+/// The same with at most `values` values, the one that has the others in it included.
+pub(super) fn parse_within(text: &str, lone: LoneSurrogate, values: usize) -> Option<Json<'_>> {
+    let mut reader = Reader {
+        text,
+        at: 0,
+        lone,
+        left: values,
+    };
     let value = reader.value(0)?;
     reader.space();
     (reader.at == text.len()).then_some(value)
@@ -141,13 +165,12 @@ impl<'a> Json<'a> {
         }
     }
 
-    /// The value as a caller gets it. Of a member given twice the last counts. A
-    /// number beyond binary64 has no such value and is null.
+    /// The value as a caller gets it. Of a member given twice the last counts.
     pub(super) fn to_value(&self) -> Value {
         match self {
             Self::Null => Value::Null,
             Self::Flag(flag) => Value::Bool(*flag),
-            Self::Number(spelled) => serde_json::from_str(spelled).unwrap_or_default(),
+            Self::Number(spelled) => number_of(spelled),
             Self::Text(text) => Value::String(text.to_string()),
             Self::List(entries) => entries.iter().map(Self::to_value).collect(),
             Self::Object(members) => members
@@ -173,11 +196,26 @@ impl<'a> Json<'a> {
     }
 }
 
+/// A number as a caller gets it: a whole one that fits stays as it is, and of any other
+/// it is the nearest that binary64 has. One beyond binary64 is null.
+fn number_of(spelled: &str) -> Value {
+    if let Ok(whole) = spelled.parse::<u64>() {
+        return whole.into();
+    }
+    if let Some(whole) = spelled.parse::<i64>().ok().filter(|whole| *whole < 0) {
+        return whole.into();
+    }
+    let nearest = spelled.parse().ok().and_then(Number::from_f64);
+    nearest.map_or(Value::Null, Value::Number)
+}
+
 struct Reader<'a> {
     text: &'a str,
     /// Where the next byte is. It is never past the end of the text.
     at: usize,
     lone: LoneSurrogate,
+    /// How many more values the text may have.
+    left: usize,
 }
 
 impl<'a> Reader<'a> {
@@ -208,6 +246,7 @@ impl<'a> Reader<'a> {
 
     /// The value here, inside of `depth` containers.
     fn value(&mut self, depth: usize) -> Option<Json<'a>> {
+        self.left = self.left.checked_sub(1)?;
         self.space();
         match self.peek()? {
             b'{' => self.object(depth),

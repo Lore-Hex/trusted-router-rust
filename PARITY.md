@@ -39,9 +39,10 @@ and Java SDKs. The table is a release gate, not a roadmap claim.
   names an outside X-Wing key can be followed and verified.
 - Partial results and deletion are not part of this version, and there is no
   command-line program.
-- Sealed calls never go through a reqwest client that the application gives, and no
-  call for a batch moves to an alias domain. Telemetry sees nothing of batches, sealed
-  or not: no `x-tr-client` header, no recorder.
+- Sealed calls never go through a reqwest client that the application gives, and the
+  library moves no call for a batch to an alias domain. Telemetry sees nothing of
+  batches, sealed or not: no `x-tr-client` header, no recorder. Unsealed calls do go
+  through such a client, with its redirects and default headers, like ordinary ones.
 - Stateful Responses operations remain server-classified compatibility errors.
 - Rust cannot portably extract a TLS exporter from an arbitrary caller-supplied
   Reqwest client. Full channel-bound verification therefore accepts the live

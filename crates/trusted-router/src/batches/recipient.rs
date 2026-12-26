@@ -127,7 +127,7 @@ fn unopened(_: Refused) -> SealedBatchError {
 pub(super) fn suite_of(key: &dyn ExternalResultKey) -> Sealed<Suite> {
     Suite::named(key.suite()).ok_or_else(|| {
         SealedBatchError::format(
-            "invalid_value",
+            "unknown_suite",
             "the result key's suite is not one of sealed batches",
         )
     })

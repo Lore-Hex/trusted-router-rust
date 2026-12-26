@@ -1,8 +1,11 @@
 //! The strict reader: what is JSON, what it keeps, and what it refuses.
 
 use super::support::Numbers;
-use crate::batches::json::{parse, Json, LoneSurrogate, MAX_INTEGER};
-use serde_json::Value;
+use crate::batches::json::{
+    parse, parse_opened, parse_within, Json, LoneSurrogate, MAX_INTEGER, MAX_OPENED_VALUES,
+    MAX_VALUES,
+};
+use serde_json::{json, Value};
 
 fn read(text: &str) -> Option<Json<'_>> {
     parse(text, LoneSurrogate::Refuse)
@@ -170,6 +173,39 @@ fn a_number_is_read_by_its_value_or_by_its_spelling() {
     }
 }
 
+/// What `serde_json` reads by itself can be one step beside the nearest number.
+#[test]
+fn a_caller_gets_a_whole_number_exactly_and_of_any_other_the_nearest() {
+    let value = |text: &str| read(text).unwrap().to_value();
+    for (text, expected) in [
+        ("0", json!(0)),
+        ("-7", json!(-7)),
+        ("9007199254740993", json!(9_007_199_254_740_993_u64)),
+        ("18446744073709551615", json!(u64::MAX)),
+        ("-9223372036854775808", json!(i64::MIN)),
+        // The next ones do not fit.
+        ("18446744073709551616", json!(2_f64.powi(64))),
+        ("-9223372036854775809", json!(-2_f64.powi(63))),
+        ("2.23456789123456789", json!(2.234_567_891_234_567_7)),
+        ("-2.23456789123456789", json!(-2.234_567_891_234_567_7)),
+        ("0.1", json!(0.1)),
+        ("1.0", json!(1.0)),
+        ("1e2", json!(100.0)),
+        ("5e-324", json!(f64::from_bits(1))),
+        ("1e-400", json!(0.0)),
+        ("1.7976931348623157e308", json!(f64::MAX)),
+        // Beyond binary64.
+        ("1e309", Value::Null),
+        ("-1e400", Value::Null),
+        ("1e99999999999999999999", Value::Null),
+    ] {
+        assert_eq!(value(text), expected, "{text}");
+    }
+    for zero in ["-0", "-0.0", "-0e1"] {
+        assert!(value(zero).as_f64().unwrap().is_sign_negative(), "{zero}");
+    }
+}
+
 #[test]
 fn a_lone_surrogate_is_refused_or_read_as_the_replacement_character() {
     for (text, replaced) in [
@@ -213,6 +249,30 @@ fn the_nesting_is_bounded() {
         }
     }
     assert!(read(&"[".repeat(5_000_000)).is_none());
+}
+
+/// A value can take far more memory than the text that spells it.
+#[test]
+fn the_number_of_values_is_bounded() {
+    // As the README has them.
+    assert_eq!((MAX_VALUES, MAX_OPENED_VALUES), (1_000_000, 32_000_000));
+    // The list is one of them.
+    let largest = format!("[{}0]", "0,".repeat(999_998));
+    assert!(read(&largest).is_some());
+    let larger = largest.replacen('[', "[0,", 1);
+    assert!(read(&larger).is_none());
+    assert!(parse_opened(&larger).is_some());
+    for (text, values) in [
+        ("0", 1),
+        ("[]", 1),
+        ("{}", 1),
+        ("[0,[true,\"a\"]]", 5),
+        ("{\"a\":{\"b\":null},\"c\":[]}", 4),
+        ("{\"a\":0,\"a\":0}", 3),
+    ] {
+        let within = |values| parse_within(text, LoneSurrogate::Refuse, values).is_some();
+        assert!(within(values) && !within(values - 1), "{text}");
+    }
 }
 
 #[test]

@@ -67,6 +67,17 @@ pub(super) fn body_name(job_file: &str) -> String {
     )
 }
 
+/// `C:batch.json`: Windows keeps a folder of the process for every drive, and such a
+/// path starts in the one of its drive.
+pub(super) fn has_bare_drive(path: &[u8]) -> bool {
+    match path {
+        [drive, b':', rest @ ..] => {
+            drive.is_ascii_alphabetic() && !matches!(rest, [b'/' | b'\\', ..])
+        }
+        _ => false,
+    }
+}
+
 /// A job file's path, tied to the folder that the process is in now. One that
 /// cannot be a job file's is refused.
 pub(super) fn whole_path(given: &Path) -> Sealed<PathBuf> {
@@ -86,6 +97,11 @@ pub(super) fn whole_path(given: &Path) -> Sealed<PathBuf> {
     ) {
         return Err(unfit(
             "ends with a separator, `.` or `..`, so it names a folder",
+        ));
+    }
+    if cfg!(windows) && has_bare_drive(spelled) {
+        return Err(unfit(
+            "has a drive without its folder: name that too, as in C:\\jobs\\batch.json",
         ));
     }
     // The system resolves a `..`, since a link before it can lead elsewhere.
@@ -198,10 +214,15 @@ impl FileInfo {
         fs::symlink_metadata(file).map(|metadata| Self::of(&metadata))
     }
 
-    /// Whether both are one file. Where the system gives no number of a file, nothing
-    /// here tells it from another one with the same bytes, which is taken for it.
+    /// Whether both are one file. Where the system gives no number of a file, its size and
+    /// the time of its last change have to be the same, and nothing here tells it from
+    /// another file with both in common, which is taken for it.
     pub(super) fn is_one_file(&self, other: &Self) -> bool {
-        cfg!(not(unix)) || self.identity == other.identity
+        if cfg!(unix) {
+            self.identity == other.identity
+        } else {
+            self.size == other.size && self.modified == other.modified
+        }
     }
 }
 
@@ -339,11 +360,12 @@ impl NewFile {
             Some(open) => open
                 .write_all(data)
                 .and_then(|()| at(Step::Sync, &self.file))
-                .and_then(|()| open.sync_all())
-                .and_then(|()| open.metadata())
-                .map(|metadata| FileInfo::of(&metadata)),
+                .and_then(|()| open.sync_all()),
         };
-        self.open = None; // closed before it gets a name
+        // It is closed before it gets a name, and before it is looked at: Windows can
+        // settle the time of the last change only then.
+        self.open = None;
+        let written = written.and_then(|()| FileInfo::at(&self.temporary));
         written.map_err(|error| self.refused(error))
     }
 

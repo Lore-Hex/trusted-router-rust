@@ -13,7 +13,7 @@ use super::support::{number, refused, text, vectors};
 use crate::batches::custody::{verify_pair, Pair, Root, Sigstore as _, ISSUER, SIGNER};
 use crate::batches::sigstore::{Packages, RootVerifier};
 use crate::batches::trust::clock;
-use sigstore_trust_root::{SigstoreInstance, TrustedRoot};
+use sigstore_trust_root::TrustedRoot;
 use std::sync::Arc;
 
 const UNVERIFIED: &str = "custody_signature_invalid";
@@ -60,11 +60,8 @@ fn a_log_time_that_the_systems_clock_has_not_reached_is_refused() {
 /// Under the root that comes with the package, which is Sigstore's public one.
 #[test]
 fn a_document_that_the_gateways_repository_signed_verifies_for_its_own_signer() {
-    let root = TrustedRoot::from_embedded(SigstoreInstance::PublicGood).unwrap();
-    let (public, own) = (
-        RootVerifier::of(&root).unwrap(),
-        of_root(&AUTHORITY.trusted_root().to_string()),
-    );
+    let public = RootVerifier::packaged().unwrap();
+    let own = of_root(&AUTHORITY.trusted_root().to_string());
     let Pair { list, bundle } = signed_release();
     let bundle = String::from_utf8(bundle).unwrap();
     let signer = releaser();
@@ -123,6 +120,9 @@ fn the_shared_key_checks_have_their_outcomes_once_their_time_has_come() {
     };
     // The last log time in it is five minutes after its own time.
     if clock() < number(&file["now"]) + 600 {
+        // CI says so where it moves the clock, and then the cases have to run.
+        let moved = std::env::var_os("TRUSTEDROUTER_TEST_LATER_DAY");
+        assert_eq!(moved, None, "the clock is where it was");
         refused(
             "ahead of its time",
             4,

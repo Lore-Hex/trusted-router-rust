@@ -456,9 +456,14 @@ pub(super) fn owner_of(api_key: &str) -> Sealed<String> {
 
 // --- what is signed, or sealed beside a message --------------------------------------
 
-/// The additional data of the request at `index`.
-pub(super) fn item_aad(index: u64) -> Vec<u8> {
-    canonical("item", &[&index.to_be_bytes()])
+/// The additional data of the request at `index`, which counts from 0.
+pub(super) fn item_aad(index: u64) -> Sealed<Vec<u8>> {
+    if !usize::try_from(index).is_ok_and(|index| index < MAX_REQUESTS) {
+        return Err(invalid_value(format!(
+            "a batch has at most {MAX_REQUESTS} requests"
+        )));
+    }
+    Ok(canonical("item", &[&index.to_be_bytes()]))
 }
 
 pub(super) fn receipt_message(batch_id: &str, header_hash: &[u8; 32]) -> Vec<u8> {

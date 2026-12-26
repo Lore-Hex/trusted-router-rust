@@ -3,8 +3,8 @@
 
 use crate::batches::error::{SealedBatchError, SealedBatchErrorKind};
 use crate::batches::files::{
-    body_name, holds, name_of, read_regular_file, remove_checked_file, taken, whole_path, FileInfo,
-    FileRead, JobPlace, NewFile, Step,
+    body_name, has_bare_drive, holds, name_of, read_regular_file, remove_checked_file, taken,
+    whole_path, FileInfo, FileRead, JobPlace, NewFile, Step,
 };
 use crate::batches::frame::hex;
 use crate::batches::hpke::Private;
@@ -12,6 +12,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
+use std::time::{Duration, SystemTime};
 use std::{env, fs, io};
 
 type Meanwhile = Arc<dyn Fn(Step, &Path) -> io::Result<()> + Send + Sync>;
@@ -155,6 +156,17 @@ fn way(file: &Path, limit: usize) -> &'static str {
     }
 }
 
+/// The time of the file's last change.
+fn changed_at(file: &Path) -> SystemTime {
+    fs::metadata(file).unwrap().modified().unwrap()
+}
+
+/// From now on the file has its last change this much earlier.
+pub(super) fn aged(file: &Path, by: Duration) {
+    let open = fs::File::options().write(true).open(file).unwrap();
+    open.set_modified(changed_at(file) - by).unwrap();
+}
+
 #[cfg(unix)]
 pub(super) fn mode_of(file: &Path) -> u32 {
     use std::os::unix::fs::PermissionsExt as _;
@@ -224,6 +236,46 @@ fn a_path_that_names_no_file_is_refused() {
             "{given:?}"
         );
     }
+}
+
+/// Windows has a folder of the process for each drive, and takes such a path from there.
+#[test]
+fn a_drive_without_its_folder_is_told_apart() {
+    for bare in [
+        "C:batch.json",
+        "z:jobs\\batch.json",
+        "C:..\\batch.json",
+        "C:.\\batch.json",
+        "C:",
+    ] {
+        assert!(has_bare_drive(bare.as_bytes()), "{bare}");
+    }
+    for whole in [
+        "C:\\batch.json",
+        "z:/jobs/batch.json",
+        "\\\\?\\C:\\batch.json",
+        "\\batch.json",
+        "batch.json",
+        "1:batch.json",
+        ":batch.json",
+        "CD:batch.json",
+        "\u{e9}:batch.json",
+        "C",
+        "",
+    ] {
+        assert!(!has_bare_drive(whole.as_bytes()), "{whole}");
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn a_path_whose_drive_has_no_folder_is_refused() {
+    let given = Path::new("C:batch.json");
+    let error = whole_path(given).unwrap_err();
+    assert_eq!(error.path(), Some(given));
+    let words = "has a drive without its folder: name that too, as in C:\\jobs\\batch.json";
+    assert!(error.to_string().contains(words), "{error}");
+    assert_eq!(said(Err::<(), _>(error)), job_file("job_file_invalid"));
 }
 
 /// The name goes into the job file as text.
@@ -468,6 +520,33 @@ fn a_link_or_a_pipe_that_takes_the_name_is_not_read() {
         assert!(made.unwrap().success());
     });
     assert_eq!(way(&file, 100), "unfit");
+}
+
+/// Where the system gives no number of a file, its size and the time of its last change
+/// stand for it.
+#[test]
+fn a_file_is_told_from_another_with_the_same_bytes() {
+    let folder = Folder::new();
+    let (file, other) = (folder.file("orders.body"), folder.file("other"));
+    fs::write(&file, "12345").unwrap();
+    let info = FileInfo::at(&file).unwrap();
+    let is_the_one = |file: &Path| info.is_one_file(&FileInfo::at(file).unwrap());
+    assert!(is_the_one(&file));
+    let hour = Duration::from_secs(3600);
+    fs::write(&other, "12345").unwrap();
+    aged(&other, hour);
+    assert!(!is_the_one(&other));
+    // Both have one time. Then only the number tells them apart, or the size.
+    let takes_its_time = |file: &Path| {
+        let open = fs::File::options().write(true).open(file).unwrap();
+        open.set_modified(changed_at(&folder.file("orders.body")))
+            .unwrap();
+    };
+    takes_its_time(&other);
+    assert_eq!(is_the_one(&other), !cfg!(unix));
+    fs::write(&other, "123456").unwrap();
+    takes_its_time(&other);
+    assert!(!is_the_one(&other));
 }
 
 #[test]

@@ -975,11 +975,13 @@ async fn nothing_is_sent_when_a_file_changed_after_it_was_written() {
         ("body_mismatch", BODY, |folder| {
             fs::write(folder.join(BODY), "{}").unwrap();
         }),
-        // The same bytes in another file.
-        #[cfg(unix)]
+        // The same bytes in another file. Without a number its time tells it apart.
         ("body_changed", BODY, |folder| {
             let other = folder.join("other");
             fs::write(&other, fs::read(folder.join(BODY)).unwrap()).unwrap();
+            if !cfg!(unix) {
+                super::files::aged(&other, Duration::from_secs(3600));
+            }
             fs::rename(other, folder.join(BODY)).unwrap();
         }),
         ("job_file_changed", JOB, |folder| {
@@ -2157,7 +2159,7 @@ async fn a_result_key_that_no_batch_can_be_sealed_to_is_refused_before_anything_
                 *key = KeyStore::of_xwing();
             },
         ),
-        (format, "invalid_value", |key| key.suite = "unit"),
+        (format, "unknown_suite", |key| key.suite = "unit"),
         (format, "public_key_unusable", |key| {
             key.public = vec![0; 32];
         }),

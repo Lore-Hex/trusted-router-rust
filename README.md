@@ -159,8 +159,8 @@ publishing a gateway release that does it. If every enclave that holds the key s
 the key is gone, and a batch that has not finished cannot be (the outcome `KeyLost`,
 below).
 
-**Each sealed request goes to a confidential provider.** It runs the model on verified
-hardware and keeps nothing. The
+**By default, each sealed request goes to a confidential provider.** It runs the model on
+verified hardware and keeps nothing. The
 [model list](https://trustedrouter.com/models?filter=confidential) shows which models
 have one. If none of them can run a request's model, that request's answer is an error,
 and nothing is charged for it. For now, Privatemode gets no sealed request, and NEAR AI
@@ -168,10 +168,10 @@ gets none for GLM 5.3 Flash.
 
 To allow other providers, set `provider.min_privacy` in the request's body:
 `"provider": {"min_privacy": "zdr"}` allows any that keeps nothing, and `"open"` in its
-place allows any at all. A provider that is not confidential sees that request and its
-answer, and TrustedRouter may be able to see them through its account with that
-provider. An embeddings request may set no other provider preference, and a sealed Pool
-order takes none.
+place allows any at all. If a request goes to a provider that is not confidential, that
+provider sees the request and its answer, and TrustedRouter may be able to see them
+through its account with that provider. An embeddings request may set no other provider
+preference, and a sealed Pool order takes none.
 
 **What stays visible.** The gateway's operator sees what prices and routes the
 requests, as with any other call: the API key that owns the batch, the endpoint, the
@@ -279,27 +279,38 @@ What each call checks before it returns anything:
 - `verify(saved)` makes those checks, without the network, on the answer to a read
   that you saved as it came.
 
-A create whose outcome is not known (no answer, one that cannot be read or does not
-verify, a `429`, a `5xx`) is sent again, the same bytes, while another attempt fits
-in the time: 300 seconds for a create (`timeout`) and 60 for a read
-(`with_read_timeout`) unless you say otherwise. The first attempt is always made, and
-one under way is not cut short by that time. What bounds an attempt is the client's own
-`ClientBuilder::timeout`, 120 seconds unless you set another, within which the body has
-to be sent and an answer to begin: give more for large batches over a slow connection.
+A create is sent again, the same bytes, while its outcome is not known and another
+attempt fits in the time: 300 seconds for a create (`timeout`) and 60 for a read
+(`with_read_timeout`) unless you say otherwise. That is so after no answer, a `429`, a
+`5xx`, a `200` or `202` without a receipt that verifies, and some `409` answers: one with
+a body over 4,096 bytes, one without an error code that the library can read, one with
+the code `sealing_key_unknown`, and one with the code `sealing_key_expired` in which no
+refusal verifies. Any other `409` ends the create. After a refusal that verifies, the
+library first looks for the batch by its ID, since an earlier attempt may have got
+through.
+
+The first attempt is always made, and one under way is not cut short by that time. What
+bounds an attempt is the client's own `ClientBuilder::timeout`, 120 seconds unless you
+set another, within which the body has to be sent and an answer to begin: give more for
+large batches over a slow connection.
 
 The library never seals the same requests a second time by itself. If the outcome
 stays unknown, the error's outcome is `Uncertain`: **the batch may exist**, and
-both files stay. Dropping a call's future ends the call at once, whatever it waits for,
-and the library sends nothing more for it. A create that had gone out by then may exist
-too, and its files stay. Then
+both files stay. Then
 
 - `create(StoredSealedBatch::new(job_file))` sends the stored body again,
 - `refresh()` of the opened job looks for the batch, or
 - `NewSealedBatch::replaces(old_job_file)` seals the requests again, knowing
   that a second batch may then run and be charged beside the first.
 
-Every request for a batch goes with the client's API key, which the batch belongs to,
-and to the host that the client was made with: none moves to an
+Dropping a call's future ends the call at once, whatever it waits for, and the library
+sends nothing more for it. What it has begun to do with the files is still done to its
+end. So a dropped `create` leaves either no file or both, and then a create from the job
+file goes on with the job, whose body may have gone out already. An acceptance that was
+being saved is saved, and then the stored body is gone.
+
+Every create and read of a sealed batch goes with the client's API key, which the batch
+belongs to, and to the host that the client was made with: none moves to an
 [alias domain](#domain-failover). Sealed batches have connections of the SDK's own. A
 client that you gave to `ClientBuilder::http_client` takes no part in them, since the
 SDK cannot see what such a client sends again.
@@ -309,7 +320,9 @@ that is stable, and a `kind()`: `SealingKey` (nothing was sealed), `Create` and 
 each with an `outcome()`, `Check`, and so on. An answer of the gateway that nothing
 signs is named by its code and never quoted. A request that is not valid is named by
 the signed detail that the gateway sealed to you (the outcome `Rejected`): its message
-can be about your request, so treat it as private.
+can quote from your request, so treat it as private, and log the `reason()` alone. A
+client with which no sealed call can go out (its base URL has a user name in it, say)
+gives an `Error::InvalidConfiguration`.
 
 **Save finished results before the deadline.** A finished batch is served for 28
 days from `ended_at` in the signed summary, and a Pool order for 25. After that a read
@@ -345,10 +358,7 @@ again later.
 
 Google's key set and the lists are fetched on connections of their own, which take no
 proxy from the environment. Their certificates are checked against the authorities that
-are compiled into the SDK, and the SDK by itself takes none from the environment either.
-But Cargo joins the features of a package. When anything in your program turns on the
-feature `rustls-tls-native-roots` of `reqwest` 0.12, `reqwest` takes the system's
-authorities as well, which `SSL_CERT_FILE` can name, and the SDK cannot tell. The
+are compiled into the SDK, whatever features of `reqwest` your program turns on. The
 Sigstore root is updated from `tuf-repo-cdn.sigstore.dev`, at the first check and then
 at the first one after 12 hours, or after 10 minutes when an update failed. Until one
 succeeds, the root that ships with the package `sigstore-trust-root` is used. The update
@@ -371,9 +381,17 @@ Encrypted batches have these limits in this client:
   set of answers, which is held in memory while it is checked.
 - **50,000 requests and 10 MiB** in one batch at most. The 10 MiB are the sealed
   body's, which is about 7.5 MiB of requests.
+- **500 arrays and objects in one another** at most in a request. In what it reads, the
+  library takes 127 of them, and 1,000,000 values in one text (32,000,000 in an answer
+  that it opened). An answer with more has no `response`, `error` or `custom_id`; its
+  `plaintext` is whole.
 - The C interface has no calls for batches.
 
-Unsealed batches use the plain batch API, and need none of this:
+Unsealed batches use the plain batch API, and need none of this. The library sends such
+a create once, and to the host that the client was made with. But it goes through the
+client like any other call: an HTTP client of your own does with it what it does with
+others (it may follow a redirect, say), and an `Authorization` header that you set counts
+only when the client was given no API key.
 
 ```rust,no_run
 use serde_json::json;

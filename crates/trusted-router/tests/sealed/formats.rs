@@ -647,6 +647,17 @@ fn the_terms_of_a_pool_order_are_known_and_complete() {
         read(r#"{"finish_within":"1h"}"#),
         "max_price is required",
     );
+    // A term that is not there counts before one that is wrong.
+    refuses(
+        "invalid_fields",
+        read(r#"{"max_price":null}"#),
+        "finish_within is required",
+    );
+    refuses(
+        "invalid_fields",
+        read(r#"{"finish_within":1}"#),
+        "max_price is required",
+    );
     refuses(
         "invalid_value",
         read(r#"{"max_price":1,"finish_within":"1h"}"#),
@@ -731,9 +742,14 @@ fn a_frame_counts_the_body_before_it_is_made() {
 
 #[test]
 fn the_additional_data_names_the_position_of_a_request() {
-    let aad = item_aad(258);
+    let aad = item_aad(258).unwrap();
     assert!(aad.starts_with(b"trustedrouter-sealed-v1/batch-item\0"));
     assert!(aad.ends_with(&[0, 0, 0, 8, 0, 0, 0, 0, 0, 0, 1, 2]));
+    // No batch has more than 50,000.
+    assert!(item_aad(49_999).unwrap().ends_with(&[0, 0, 0xc3, 0x4f]));
+    for index in [50_000, u64::MAX] {
+        refuses("invalid_value", item_aad(index), "at most 50000 requests");
+    }
 }
 
 // --- the checks, on what an epoch signed -----------------------------------------------------------

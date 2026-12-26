@@ -937,14 +937,19 @@ pub(super) fn pool_as_sent(value: &Json<'_>) -> Sealed<PoolAsSent> {
             })
             .transpose()
     };
-    let required = |name: &str| {
-        term(name)?.ok_or_else(|| {
-            SealedBatchError::format("invalid_fields", format!("pool.{name} is required"))
-        })
-    };
+    let missing =
+        |name: &str| SealedBatchError::format("invalid_fields", format!("pool.{name} is required"));
+    let (price, finish) = ("max_price", "finish_within");
+    // Both are looked for before the value of either is.
+    if let Some(name) = [price, finish]
+        .into_iter()
+        .find(|name| value.member(name).is_none())
+    {
+        return Err(missing(name));
+    }
     let pool = PoolAsSent {
-        max_price: required("max_price")?,
-        finish_within: required("finish_within")?,
+        max_price: term(price)?.ok_or_else(|| missing(price))?,
+        finish_within: term(finish)?.ok_or_else(|| missing(finish))?,
         on_deadline: term("on_deadline")?,
         min_privacy: term("min_privacy")?,
     };

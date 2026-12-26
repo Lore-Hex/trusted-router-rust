@@ -37,7 +37,7 @@ async fn create_dry_run(seen: &Seen) {
         assert_eq!(uses_xwing, with_xwing.contains(&text(&case["variant"])));
     }
     assert_eq!(cases.len(), 3);
-    for case in &cases {
+    for case in cases {
         let folder = Folder::new();
         let args = list(&case["args"]);
         let flag = |name: &str| {
@@ -101,6 +101,7 @@ async fn create_dry_run(seen: &Seen) {
         });
         assert_eq!(found, printed(expect));
         assert_eq!([job.suite(), job.result_suite()], [X25519; 2]);
+        case.done();
     }
 }
 
@@ -133,6 +134,7 @@ async fn results(seen: &Seen) {
         if expected["verified"] == false {
             assert_eq!(case["expect"]["answers_jsonl"], Value::Null);
             unverified(results, &expected);
+            case.done();
             continue;
         }
         let results = results.unwrap();
@@ -151,6 +153,7 @@ async fn results(seen: &Seen) {
             "count": summary.count, "written": results.len(),
         });
         assert_eq!(found, expected);
+        case.done();
     }
 }
 
@@ -170,6 +173,7 @@ async fn verify(seen: &Seen) {
             assert_eq!(found, expected);
         }
         assert_eq!(world.gateway().asked, []);
+        case.done();
     }
 }
 
