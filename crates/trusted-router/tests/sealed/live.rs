@@ -1,5 +1,6 @@
 //! The requests of sealed batches as they go out, over connections of this machine.
 
+use super::create::until;
 use super::gateway::{Known, Sealing, World};
 use super::hosts::AUTHORITY;
 use super::reads::refused;
@@ -8,7 +9,7 @@ use crate::batches::call::{Outside, Reply, Request};
 use crate::batches::error::SealedBatchErrorKind;
 use crate::batches::live::Live;
 use crate::batches::{trust, BatchRequest, NewSealedBatch, StoredSealedBatch};
-use crate::{Client, ClientBuilder, ErrorKind};
+use crate::{Client, ClientBuilder, Error, ErrorKind};
 use bytes::Bytes;
 use futures_util::TryStreamExt as _;
 use serde_json::json;
@@ -18,10 +19,12 @@ use std::time::Duration;
 
 const KEY: &str = "unit-caller";
 
+/// A client whose every request goes to this server, whatever a test calls.
 fn client(server: &Server) -> ClientBuilder {
     Client::builder()
         .api_key(KEY)
         .api_base_url(server.url("/v1"))
+        .control_base_url(server.url("/control/v1"))
         .telemetry(true)
 }
 
@@ -264,6 +267,51 @@ async fn the_clients_time_for_an_attempt_bounds_each_wait_and_not_the_whole_answ
     }
 }
 
+/// The clock stands still from when the request has come, and goes on by itself when
+/// nothing is left but to wait.
+#[tokio::test]
+async fn the_sealing_key_has_a_minute_in_all_and_the_other_requests_what_the_client_allows() {
+    let seconds = Duration::from_secs;
+    let day = seconds(86_400);
+    for (request, allowed, expected) in [
+        (Request::SealingKey, None, Some(60)),
+        (Request::SealingKey, Some(seconds(600)), Some(60)),
+        (Request::SealingKey, Some(seconds(10)), Some(10)),
+        (create(), None, None),
+        (create(), Some(seconds(600)), Some(600)),
+        (read(), None, None),
+        (read(), Some(seconds(600)), Some(600)),
+    ] {
+        let server = Server::new(vec![Play::Silence]);
+        let live = live(client(&server).timeout(allowed));
+        let begun = tokio::time::Instant::now();
+        let mut reply = live.ask(&request);
+        tokio::select! {
+            reply = &mut reply => panic!("it ended: {}", failure(reply)),
+            () = until(|| server.sent().len() == 1) => tokio::time::pause(),
+        }
+        let ended = tokio::time::timeout(day, reply).await.ok();
+        let waited = ended.is_some().then(|| begun.elapsed().as_secs());
+        assert_eq!(waited, expected, "{allowed:?}");
+        assert!(ended.is_none_or(|reply| failure(reply) == "timeout"));
+        tokio::time::resume();
+    }
+}
+
+#[tokio::test]
+async fn a_request_goes_to_the_one_host_that_the_client_was_made_with() {
+    for request in [create(), read(), Request::SealingKey] {
+        let first = Server::new(vec![Play::Say(http(503, "", b""))]);
+        let other = Server::new(Vec::new());
+        let mut client = client(&first).max_retries(3).build().unwrap();
+        let bases = [&other, &first].map(|server| server.url("/v1/").parse().unwrap());
+        client.api_base_urls = bases.to_vec();
+        let reply = Live::new(client).ask(&request).await;
+        assert_eq!(reply.unwrap().status, 503);
+        assert_eq!((first.sent().len(), other.sent().len()), (1, 0));
+    }
+}
+
 #[tokio::test]
 async fn an_http_client_of_the_callers_takes_no_part_in_it() {
     let mut headers = reqwest::header::HeaderMap::new();
@@ -413,29 +461,73 @@ async fn a_new_batch_is_refused_before_anything_is_fetched_or_written() {
     assert!(server.sent().is_empty() && world.folder.names().is_empty());
 }
 
+/// The key's own error comes first, and nothing is written or sent.
 #[tokio::test]
-async fn no_file_is_read_or_written_for_a_client_that_can_make_no_request() {
-    let (world, server) = (World::new(), Server::new(Vec::new()));
-    let batches = client(&server)
-        .api_key("unit\nkey")
-        .build()
-        .unwrap()
-        .batches();
-    let request = BatchRequest::new("a", json!({}));
-    let batch = NewSealedBatch::new(
-        "/v1/chat/completions",
-        "unit/model",
-        [request],
-        world.file(),
-    );
-    let stored = StoredSealedBatch::new(world.file());
-    for error in [
-        batches.create(batch).await.unwrap_err(),
-        batches.create(stored).await.unwrap_err(),
-    ] {
-        assert_eq!(error.kind(), ErrorKind::InvalidConfiguration, "{error}");
+async fn a_create_says_what_is_wrong_with_the_api_key_or_with_another_setting() {
+    let server = Server::new(Vec::new());
+    let (of_the_key, of_a_setting) = (ErrorKind::SealedBatch, ErrorKind::InvalidConfiguration);
+    let address = format!("http://unit@{}/v1", server.address);
+    let builders = || {
+        [
+            (of_the_key, client(&server).api_key("unit\nkey")),
+            (of_the_key, client(&server).api_key("unit-caller\n")),
+            (
+                of_the_key,
+                client(&server).api_key("unit\nkey").header("bad name", "1"),
+            ),
+            (of_a_setting, client(&server).header("bad name", "1")),
+            (of_a_setting, client(&server).api_base_url(&address)),
+        ]
+    };
+    let check = |error: Error, kind| {
+        assert_eq!(error.kind(), kind, "{error}");
+        assert!(!format!("{error} {error:?}").contains("unit"), "{error}");
+        if kind == of_the_key {
+            let error = refused::<()>(Err(error));
+            let found = (error.kind(), error.reason());
+            assert_eq!(found, (SealedBatchErrorKind::Format, "api_key_invalid"));
+        }
+    };
+    for (kind, builder) in builders() {
+        let world = World::new();
+        let batch = NewSealedBatch::new(
+            "/v1/chat/completions",
+            "unit/model",
+            [BatchRequest::new("a", json!({}))],
+            world.file(),
+        );
+        let batches = builder.build().unwrap().batches();
+        check(batches.create(batch).await.unwrap_err(), kind);
+        assert_eq!(world.folder.names(), Vec::<String>::new());
     }
-    assert!(server.sent().is_empty() && world.folder.names().is_empty());
+    for known in [Known::Sealed, Known::Accepted] {
+        for (kind, builder) in builders() {
+            let world = World::new();
+            let is_accepted = matches!(known, Known::Accepted);
+            let sealing = Sealing {
+                known,
+                ..Sealing::default()
+            };
+            let batch = world.sealed(&world.file(), sealing);
+            let files = || -> Vec<_> {
+                let names = world.folder.names().into_iter();
+                names.map(|name| world.folder.text(&name)).collect()
+            };
+            let before = files();
+            let batches = builder.build().unwrap().batches();
+            let stored = StoredSealedBatch::new(world.file()).timeout(Duration::ZERO);
+            match batches.create(stored).await {
+                // Nothing goes out for that one.
+                Ok(job) => assert_eq!((job.id(), is_accepted), (batch.id(), true)),
+                Err(error) => {
+                    assert!(!is_accepted, "{error}");
+                    check(error, kind);
+                }
+            }
+            assert_eq!(files(), before);
+        }
+    }
+    assert!(server.sent().is_empty());
 }
 
 #[tokio::test]

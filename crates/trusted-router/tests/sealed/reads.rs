@@ -1,6 +1,7 @@
 //! What a client reads of a sealed batch: its state, its signed summary, its
 //! answers, and the batch that it replaces, against a stand-in gateway.
 
+use super::create::dropped_once;
 use super::gateway::{
     after, lost, ok, orders, refuse, reply, Asked, Batch, Instead, Known, Sealing, World, CALLER,
     RUN,
@@ -18,6 +19,7 @@ use crate::batches::hpke::PrivateHalf;
 use crate::batches::job::{Replaces, SealedBatchState};
 use crate::batches::objects::SealedBatchEnd;
 use crate::batches::read::{SealedBatchResult, SealedBatchStatus};
+use crate::batches::recipient::{DecapsulateFuture, ExternalResultKey};
 use crate::batches::results::{SealedBatchSummary, SealedBatchUsage};
 use crate::batches::SealedBatchJob;
 use crate::{Error, Result};
@@ -25,6 +27,7 @@ use futures_util::{FutureExt as _, StreamExt as _, TryStreamExt as _};
 use serde_json::{json, Value};
 use std::fs;
 use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -505,6 +508,7 @@ async fn a_call_that_is_dropped_asks_nothing_more_and_leaves_the_job_as_it_was()
         ];
         for call in calls {
             world.gateway().asked.clear();
+            world.gateway().pauses.clear();
             world.gateway().silent = !in_a_pause;
             if in_a_pause {
                 world.gateway().reads(|gateway, _| {
@@ -512,9 +516,12 @@ async fn a_call_that_is_dropped_asks_nothing_more_and_leaves_the_job_as_it_was()
                     lost()
                 });
             }
-            let dropped = tokio::time::timeout(Duration::from_millis(100), call).await;
-            assert!(dropped.is_err());
-            assert_eq!(world.gateway().asked.len(), 1);
+            let waits = || {
+                let gateway = world.gateway();
+                (gateway.asked.len(), gateway.pauses.len()) == (1, usize::from(in_a_pause))
+            };
+            dropped_once(call, waits).await;
+            assert!(waits());
             assert_eq!(world.folder.text("orders.sealed.json"), before);
         }
         world.gateway().silent = false;
@@ -877,6 +884,79 @@ async fn an_error_of_the_key_that_is_kept_elsewhere_ends_the_results_as_its_sour
     assert_eq!(error.kind(), SealedBatchErrorKind::ResultKey);
     let source = std::error::Error::source(&error).unwrap();
     assert_eq!(source.to_string(), "the key store is offline");
+}
+
+/// A key that is kept elsewhere and does not answer the call of this number.
+struct OutOfReach {
+    key: KeyStore,
+    call: usize,
+    /// One more for each call.
+    calls: AtomicUsize,
+    /// The call that waits holds it too.
+    waits: Arc<()>,
+}
+
+impl ExternalResultKey for OutOfReach {
+    fn suite(&self) -> &str {
+        self.key.suite()
+    }
+    fn public_key(&self) -> &[u8] {
+        self.key.public_key()
+    }
+    fn name(&self) -> &str {
+        self.key.name()
+    }
+    fn decapsulate<'a>(&'a self, enc: &'a [u8]) -> DecapsulateFuture<'a> {
+        if self.calls.fetch_add(1, Ordering::SeqCst) != self.call {
+            return self.key.decapsulate(enc);
+        }
+        let waits = Arc::clone(&self.waits);
+        Box::pin(async move {
+            std::future::pending::<()>().await;
+            drop(waits);
+            Err("no answer".into())
+        })
+    }
+}
+
+#[tokio::test]
+async fn results_that_are_dropped_open_no_further_answer_and_can_be_read_again() {
+    let key = Arc::new(OutOfReach {
+        key: key_store(),
+        call: 2,
+        calls: AtomicUsize::new(0),
+        waits: Arc::new(()),
+    });
+    let sealing = Sealing {
+        result_key: Some(&key.key),
+        ..Sealing::default()
+    };
+    let Given { world, batch, .. } = given(sealing).await;
+    batch.ends(true);
+    let before = world.folder.text("orders.sealed.json");
+    let client = world.client();
+    let open = client.open_with_result_key(world.file(), key.clone());
+    let job = open.await.unwrap();
+    let first = || async {
+        let mut results = job.results();
+        let first = tokio::time::timeout(MINUTE, results.try_next()).await;
+        let first = first.expect("it comes before another is opened");
+        assert_eq!(first.unwrap().unwrap().index, 0);
+        results
+    };
+    // Between two answers. None is opened before it is asked for.
+    drop(first().await);
+    assert_eq!(key.calls.load(Ordering::SeqCst), 1);
+    // While the key is asked for the second one.
+    let mut results = first().await;
+    assert!(results.try_next().now_or_never().is_none());
+    assert_eq!(Arc::strong_count(&key.waits), 2);
+    drop(results);
+    assert_eq!(Arc::strong_count(&key.waits), 1);
+    assert_eq!(key.calls.load(Ordering::SeqCst), 3);
+    assert_eq!(all(&job).await.unwrap().len(), 3);
+    assert_eq!(world.gateway().asked.len(), 3);
+    assert_eq!(world.folder.text("orders.sealed.json"), before);
 }
 
 #[tokio::test]

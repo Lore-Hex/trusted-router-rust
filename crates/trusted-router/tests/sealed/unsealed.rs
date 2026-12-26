@@ -1,18 +1,24 @@
 //! Batches that are not sealed: ordinary calls to the one host that keeps the batch.
 
 use super::server::{http, Play, Server};
-use crate::{BatchPoolTerms, BatchRequest, Client, ClientBuilder, Error, UnsealedBatch};
+use crate::telemetry::reporter::RecordingSink;
+use crate::{
+    BatchPoolTerms, BatchRequest, ChatRequest, Client, ClientBuilder, Error, UnsealedBatch,
+};
 use serde_json::{json, Value};
+use std::sync::Arc;
 use std::time::Duration;
 
 const KEY: &str = "unit-caller";
 const ID: &str = "batch_0123456789abcdef0123456789abcdef";
 const POOL_ID: &str = "batch_pool_0123456789abcdef0123456789abcdef";
 
+/// A client whose every request goes to this server, whatever a test calls.
 fn client(server: &Server) -> ClientBuilder {
     Client::builder()
         .api_key(KEY)
         .api_base_url(server.url("/v1"))
+        .control_base_url(server.url("/control/v1"))
         .telemetry(true)
 }
 
@@ -96,6 +102,24 @@ async fn an_unsealed_create_says_what_it_was_given_and_no_more() {
     for name in ["x-tr-client", "idempotency-key"] {
         assert!(first.all(name).is_empty(), "{name}");
     }
+}
+
+#[tokio::test]
+async fn telemetry_sees_nothing_of_an_unsealed_batch() {
+    let answers = [200, 200, 404, 404].map(|status| say(status, &json!({})));
+    let server = Server::new(answers.into());
+    let sink = Arc::new(RecordingSink::default());
+    let mut client = client(&server).build().unwrap();
+    client.telemetry_sink = Some(sink.clone());
+    let batches = client.batches();
+    batches.create_unsealed(batch()).await.unwrap();
+    batches.retrieve_unsealed(ID).await.unwrap();
+    batches.retrieve_unsealed(POOL_ID).await.unwrap_err();
+    assert_eq!((server.sent().len(), sink.events().len()), (3, 0));
+    // Another call of the same client is seen.
+    let chat = ChatRequest::user("unit/model", "unit");
+    client.chat_completions(chat).await.unwrap_err();
+    assert_eq!((server.sent().len(), sink.events().len()), (4, 1));
 }
 
 #[tokio::test]

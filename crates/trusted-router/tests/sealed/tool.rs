@@ -26,9 +26,7 @@ fn printed(expect: &Value) -> Value {
     serde_json::from_str(text(&expect["stdout"])).unwrap()
 }
 
-#[tokio::test]
-async fn the_two_files_of_a_create_are_the_tools_byte_for_byte() {
-    let seen = Seen::default();
+async fn create_dry_run(seen: &Seen) {
     let with_xwing = [
         "create_dry_run_xwing",
         "create_dry_run_xwing_with_an_x25519_result_key",
@@ -123,9 +121,8 @@ fn unverified<T>(result: crate::Result<T>, printed: &Value) {
     assert_eq!(found, *printed, "{error}");
 }
 
-#[tokio::test]
-async fn the_results_of_a_finished_job_are_the_tools() {
-    for case in Seen::default().cases(FILE, "results.cases") {
+async fn results(seen: &Seen) {
+    for case in seen.cases(FILE, "results.cases") {
         let (world, job) = opened("results").await;
         let expected = printed(&case["expect"]);
         for _ in 0..2 {
@@ -157,9 +154,8 @@ async fn the_results_of_a_finished_job_are_the_tools() {
     }
 }
 
-#[tokio::test]
-async fn the_check_of_a_saved_answer_is_the_tools() {
-    for case in Seen::default().cases(FILE, "verify.cases") {
+async fn verify(seen: &Seen) {
+    for case in seen.cases(FILE, "verify.cases") {
         let (world, job) = opened("verify").await;
         let expected = printed(&case["expect"]);
         let result = job.verify(text(&case["saved_response_json"])).await;
@@ -177,12 +173,27 @@ async fn the_check_of_a_saved_answer_is_the_tools() {
     }
 }
 
-#[test]
-fn every_set_and_every_case_is_run() {
+#[tokio::test]
+async fn the_two_files_of_a_create_are_the_tools_byte_for_byte() {
+    create_dry_run(&Seen::default()).await;
+}
+
+#[tokio::test]
+async fn the_results_of_a_finished_job_are_the_tools() {
+    results(&Seen::default()).await;
+}
+
+#[tokio::test]
+async fn the_check_of_a_saved_answer_is_the_tools() {
+    verify(&Seen::default()).await;
+}
+
+#[tokio::test]
+async fn every_set_and_every_case_is_run() {
     let seen = Seen::default();
-    for set in ["create_dry_run", "results.cases", "verify.cases"] {
-        assert_ne!(seen.cases(FILE, set).len(), 0, "{set}");
-    }
+    create_dry_run(&seen).await;
+    results(&seen).await;
+    verify(&seen).await;
     seen.is_whole(FILE);
     let tool = vectors(FILE);
     let members = tool.as_object().unwrap().keys().map(String::as_str);

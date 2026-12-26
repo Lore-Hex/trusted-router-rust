@@ -263,6 +263,10 @@ fn step_2_checks_the_signature_by_a_key_of_the_set() {
     let other: Value = serde_json::from_str(text(&other["jwks_json"])).unwrap();
     let mut others = Holder::key_set();
     others["keys"][0]["n"] = other["keys"][0]["n"].clone();
+    // A key of 2047 bits, and one of 16385.
+    let short =
+        with(|v| v["keys"][0]["n"] = b64url([&[0, 0x7f][..], &[0xff; 255]].concat()).into());
+    let long = with(|v| v["keys"][0]["n"] = b64url([&[1][..], &[0; 2048]].concat()).into());
     for (name, reason, key_set) in [
         ("a set without a list", "unknown_kid", json!({ "keys": {} })),
         (
@@ -278,10 +282,12 @@ fn step_2_checks_the_signature_by_a_key_of_the_set() {
                 v["keys"][0]["n"] = format!("{given}=").into();
             }),
         ),
+        ("a key of 2047 bits", "rsa_key_too_small", short.clone()),
+        ("a key of 16385 bits", "invalid_jwk", long.clone()),
         (
-            "a key of 2047 bits",
-            "rsa_key_too_small",
-            with(|v| v["keys"][0]["n"] = b64url([&[0, 0x7f][..], &[0xff; 255]].concat()).into()),
+            "another key of 16384 bits",
+            "invalid_signature",
+            with(|v| v["keys"][0]["n"] = b64url([0xff; 2048]).into()),
         ),
         (
             "another key's signature",
@@ -310,6 +316,11 @@ fn step_2_checks_the_signature_by_a_key_of_the_set() {
         ),
     ] {
         refused(name, 2, reason, verified_with(&token, &key_set));
+    }
+    // The size of the key is looked at before the signature is.
+    for (reason, key_set) in [("rsa_key_too_small", short), ("invalid_jwk", long)] {
+        let got = verified_with(&format!("{token}="), &key_set);
+        refused("a signature that is not base64url", 2, reason, got);
     }
     // Zeros in front change neither number.
     let mut spelled = Holder::key_set();

@@ -616,6 +616,14 @@ pub(super) enum Known {
     Accepted,
 }
 
+/// For what does not go through the stand-in: nobody is at its addresses.
+fn nobodys_client() -> crate::Client {
+    let nowhere = "http://127.0.0.1:1/v1";
+    let builder = crate::Client::builder().telemetry(false);
+    let builder = builder.api_base_url(nowhere).control_base_url(nowhere);
+    builder.build().unwrap()
+}
+
 /// A batch that a client sealed, without the library's own `create`.
 pub(super) struct Sealing<'a> {
     pub(super) known: Known,
@@ -683,7 +691,7 @@ impl World {
                 checker: Arc::clone(&self.checker),
                 key: key.map(str::to_owned),
             }),
-            client: crate::Client::builder().telemetry(false).build().unwrap(),
+            client: nobodys_client(),
         }
     }
 

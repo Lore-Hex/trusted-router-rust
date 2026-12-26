@@ -526,6 +526,14 @@ async fn a_fetch_gives_nothing_for_any_other_answer_and_is_not_made_again() {
             Play::Say(http(200, "content-encoding: gzip\r\n", b"1")),
         ),
         (
+            "a body that a second line says is coded",
+            Play::Say(http(
+                200,
+                "content-encoding: identity\r\ncontent-encoding: gzip\r\n",
+                b"1",
+            )),
+        ),
+        (
             "a body that is cut short",
             Play::Say(whole[..whole.len() - 1].to_vec()),
         ),

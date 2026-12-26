@@ -28,6 +28,7 @@ use crate::Result;
 use futures_util::future::pending;
 use futures_util::TryStreamExt as _;
 use serde_json::{json, Value};
+use std::fmt::Debug;
 use std::fs;
 use std::future::Future;
 use std::path::{Path, PathBuf};
@@ -2232,9 +2233,9 @@ pub(super) async fn until(holds: impl Fn() -> bool) {
         .expect("it comes to it");
 }
 
-/// Drops a create a moment after this holds, while it waits for what does not come.
-async fn dropped_once(
-    call: impl Future<Output = Result<SealedBatchJob>>,
+/// Drops a call a moment after this holds, while it waits for what does not come.
+pub(super) async fn dropped_once<T: Debug>(
+    call: impl Future<Output = T>,
     holds: impl Fn() -> bool,
 ) {
     let reached = async {

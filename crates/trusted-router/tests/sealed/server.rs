@@ -16,6 +16,8 @@ pub(super) enum Play {
     Say(Vec<u8>),
     /// Says these one after another, with this long before each.
     Slowly(Duration, Vec<Vec<u8>>),
+    /// Says nothing for as long as the client is there.
+    Silence,
 }
 
 /// One request as it came.
@@ -98,6 +100,10 @@ fn play(stream: &mut dyn Exchange, play: Play) {
     let (pause, parts) = match play {
         Play::Say(all) => (Duration::ZERO, vec![all]),
         Play::Slowly(pause, parts) => (pause, parts),
+        Play::Silence => {
+            let _ = stream.read(&mut [0]);
+            return;
+        }
     };
     for part in parts {
         thread::sleep(pause);

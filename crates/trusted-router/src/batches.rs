@@ -466,7 +466,6 @@ impl Batches {
         let (call, id) = match batch.into() {
             SealedBatchCreate::New(batch) => self.create_new(*batch).await?,
             SealedBatchCreate::Stored(batch) => {
-                self.outside.usable()?;
                 let call = Call {
                     outside: Arc::clone(&self.outside),
                     place: old_place(batch.job_file).await?,
@@ -502,7 +501,6 @@ impl Batches {
             Ok((requests, too_deep, places_of(new, old)))
         });
         let (requests, too_deep, places) = looked_at.await?;
-        self.outside.usable()?;
         let (place, replaces) = places?;
         let call = Call {
             outside: Arc::clone(&self.outside),

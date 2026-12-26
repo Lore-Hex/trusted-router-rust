@@ -260,9 +260,8 @@ fn serialized(requests: Vec<BatchRequest>) -> Sealed<(Vec<Vec<u8>>, Vec<String>)
 /// key is fetched: the files' names, the package that the check needs, the result key,
 /// the requests in their form and their size, and the body's file under a temporary
 /// name.
-pub(super) fn prepare(call: &Call, batch: NewBatch) -> Sealed<Prepared> {
+pub(super) fn prepare(call: &Call, owner: String, batch: NewBatch) -> Sealed<Prepared> {
     let place = &call.place;
-    let owner = owner(&*call.outside)?;
     check_text(&batch.endpoint, "endpoint", MAX_ENDPOINT)?;
     check_text(&batch.model, "model", MAX_MODEL)?;
     let pool = batch.pool;
@@ -467,9 +466,12 @@ impl Call {
     /// accepted then.
     ///
     /// From the final decision to the first send nothing waits.
-    pub(super) async fn create(&self, batch: NewBatch) -> Sealed<String> {
+    pub(super) async fn create(&self, batch: NewBatch) -> crate::Result<String> {
+        // What is wrong with the API key has better words here than in `usable`.
+        let owner = owner(&*self.outside)?;
+        self.outside.usable()?;
         let call = self.clone();
-        let mut prepared = Box::new(aside(move || prepare(&call, batch)).await?);
+        let mut prepared = Box::new(aside(move || prepare(&call, owner, batch)).await?);
         // Work that has begun on another thread goes on when this call is dropped. By this
         // it knows.
         let here = Arc::new(());
@@ -489,7 +491,7 @@ impl Call {
             }
             may_repeat = false;
         };
-        self.send(job, body, true).await
+        Ok(self.send(job, body, true).await?)
     }
 
     /// `GET /sealing-key` and the check of the answer.
@@ -508,20 +510,22 @@ impl Call {
     /// A create whose outcome is not known, sent again from the stored body, byte for byte.
     /// Without that body the batch is read by its id instead. Gives the id of the batch,
     /// which is accepted then.
-    pub(super) async fn resend(&self) -> Sealed<String> {
+    pub(super) async fn resend(&self) -> crate::Result<String> {
         let call = self.clone();
         let (job, body) = aside(move || call.stored()).await?;
         if job.stage.state() == SealedBatchState::Accepted {
             return Ok(job.view.batch_id);
         }
+        self.outside.usable()?;
         if let Some(body) = body {
-            return self.send(job, body, false).await;
+            return Ok(self.send(job, body, false).await?);
         }
         let Some(found) = evidence_of(&*self.outside, &job.view).await else {
             let message = "the stored body is gone, so the create cannot be sent again; a read of \
                            the batch by its id found nothing that the epoch signed. The batch may \
                            exist all the same: refresh the job to see what the gateway says of it";
-            return Err(self.ended(SealedBatchOutcome::Uncertain, "body_missing", message));
+            let outcome = SealedBatchOutcome::Uncertain;
+            return Err(self.ended(outcome, "body_missing", message).into());
         };
         self.accepted(&job.view, found.receipt).await?;
         Ok(job.view.batch_id)

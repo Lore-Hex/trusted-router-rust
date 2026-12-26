@@ -294,8 +294,8 @@ pub(super) async fn fetch(
         let request = connections.get(url).header(ACCEPT, "application/json");
         let sent = request.header(ACCEPT_ENCODING, "identity").send().await;
         let mut response = sent.ok()?;
-        let coding = response.headers().get(CONTENT_ENCODING);
-        let is_plain = coding.is_none_or(|coding| {
+        let codings = response.headers().get_all(CONTENT_ENCODING);
+        let is_plain = codings.iter().all(|coding| {
             let coding = coding.as_bytes().trim_ascii();
             coding.eq_ignore_ascii_case(b"identity")
         });

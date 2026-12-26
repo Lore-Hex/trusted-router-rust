@@ -4,7 +4,7 @@
 use super::gateway::{Known, Sealing, World};
 use super::holder::random;
 use super::server::{http, Play, Sent, Server};
-use super::support::KeyStore;
+use super::support::{text, KeyStore};
 use crate::batches::hpke::PrivateHalf;
 use crate::{
     BatchRequest, BlockingClient, Client, ErrorKind, NewSealedBatch, SealedBatchEnd,
@@ -14,10 +14,12 @@ use serde_json::{json, Value};
 use std::sync::Arc;
 use std::time::Duration;
 
+/// A client whose every request goes to this server, whatever a test calls.
 fn client(server: &Server) -> BlockingClient {
     let builder = Client::builder()
         .api_key("unit-caller")
-        .api_base_url(server.url("/v1"));
+        .api_base_url(server.url("/v1"))
+        .control_base_url(server.url("/control/v1"));
     BlockingClient::from_builder(builder).unwrap()
 }
 
@@ -81,6 +83,29 @@ fn a_blocking_client_sends_follows_and_opens_a_sealed_batch() {
         (SealedBatchEnd::Completed, 3)
     );
     assert_eq!(again.asynchronous().id(), batch.id());
+}
+
+#[test]
+fn a_blocking_handle_shows_no_key_no_seed_and_nothing_of_an_answer() {
+    let world = World::new();
+    let batch = world.sealed(&world.file(), Sealing::default());
+    batch.ends(true);
+    let server = Server::new(vec![say(200, &batch.finished())]);
+    let client = client(&server);
+    let batches = client.batches();
+    let job = batches.open(world.file()).unwrap();
+    let mut results = job.results();
+    let result = results.next().unwrap().unwrap();
+    let shown = format!("{batches:?} {job:?} {results:?} {result:?}");
+    let file: Value = serde_json::from_str(&world.folder.text("orders.sealed.json")).unwrap();
+    let echo = result.response["body"]["echo"].to_string();
+    let custom_id = result.custom_id.unwrap();
+    let seed = text(&file["result_key"]["private_seed"]);
+    for hidden in ["unit-caller", seed, &custom_id, &echo, "echo"] {
+        assert!(!hidden.is_empty() && !shown.contains(hidden), "{hidden}");
+    }
+    // It says which job it is.
+    assert!(shown.contains(batch.id()), "{shown}");
 }
 
 #[test]

@@ -19,7 +19,7 @@ use serde_json::{json, Value};
 use std::fs;
 use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::sync::{mpsc, Arc};
 use std::time::Duration;
 
 pub(super) fn text_of(variant: &str) -> String {
@@ -393,6 +393,20 @@ const CHANGES: &[(&str, &str, Edit, &str, &str)] = &[
         "header and enc",
     ),
     (
+        "a replaced batch whose id is no text",
+        "x25519_replaces",
+        |d| d["replaces"]["batch_id"] = json!(1),
+        "job_file_invalid",
+        "header and enc",
+    ),
+    (
+        "a replaced batch whose id is no batch id",
+        "x25519_replaces",
+        |d| d["replaces"]["batch_id"] = json!("batch_1"),
+        "job_file_invalid",
+        "header and enc",
+    ),
+    (
         "a replaced batch with a short signing key",
         "x25519_replaces",
         |d| d["replaces"]["epoch"]["result_signing_key"] = json!("AAAA"),
@@ -697,15 +711,15 @@ fn changes_of_one_process_take_turns() {
     assert_eq!(folder.names(), ["orders.sealed.json"]);
 }
 
-/// Whether a read on another thread ends within this time.
-fn a_read_ends(place: &JobPlace, within: Duration) -> bool {
-    let (ends, ended) = std::sync::mpsc::channel();
+/// Begins a read on another thread, which says here when it has ended.
+fn read_elsewhere(place: &JobPlace) -> mpsc::Receiver<()> {
+    let (ends, ended) = mpsc::channel();
     let place = place.clone();
     std::thread::spawn(move || {
         read_job_file(&place, None).unwrap();
         ends.send(())
     });
-    ended.recv_timeout(within).is_ok()
+    ended
 }
 
 #[test]
@@ -715,21 +729,25 @@ fn a_read_waits_for_a_change_of_the_same_process_and_not_for_another_read() {
     write_new(&file, &text_of("x25519_sealed")).unwrap();
     let id = job_of("x25519_sealed").view.batch_id;
     let place = place(&file);
-    let (reader, ended) = (place.clone(), Arc::new(AtomicUsize::new(0)));
-    let count = Arc::clone(&ended);
+    let long = Duration::from_secs(20);
+    let ((says, said), reader) = (mpsc::channel(), place.clone());
     folder.before(Step::Rename, 1, move |_| {
-        let ends = a_read_ends(&reader, Duration::from_millis(200));
-        count.fetch_add(usize::from(ends), Ordering::SeqCst);
+        let ended = read_elsewhere(&reader);
+        let waits = ended.recv_timeout(Duration::from_millis(200)).is_err();
+        says.send((waits, ended)).unwrap();
     });
     update_job_file(&place, &id, |_| Some(ACCEPTED)).unwrap();
-    assert_eq!(ended.load(Ordering::SeqCst), 0);
-    let (reader, count) = (place.clone(), Arc::clone(&ended));
+    let (waits, ended) = said.try_recv().unwrap();
+    assert!(waits);
+    // It goes on now, and has ended before the next step is watched.
+    ended.recv_timeout(long).unwrap();
+    let ((says, said), reader) = (mpsc::channel(), place.clone());
     folder.before(Step::Read, 1, move |_| {
-        let ends = a_read_ends(&reader, Duration::from_secs(20));
-        count.fetch_add(usize::from(ends), Ordering::SeqCst);
+        let ended = read_elsewhere(&reader).recv_timeout(long);
+        says.send(ended).unwrap();
     });
     assert_eq!(read_job_file(&place, None).unwrap().stage, ACCEPTED);
-    assert_eq!(ended.load(Ordering::SeqCst), 1);
+    assert_eq!(said.try_recv().unwrap(), Ok(()));
 }
 
 #[test]

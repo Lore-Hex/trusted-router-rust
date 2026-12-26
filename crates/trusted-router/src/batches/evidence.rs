@@ -153,9 +153,14 @@ fn rsa_verifies(key_set: &Json<'_>, kid: &str, signed: &str, signature: &str) ->
         .ok_or_else(|| refuse(2, "invalid_jwk", "the key's modulus"))?;
     let modulus = minimal(&modulus);
     let bits = bits_of(modulus);
-    if bits < 2048 {
+    let unfit = match bits {
+        0..2048 => Some("rsa_key_too_small"),
+        16_385.. => Some("invalid_jwk"),
+        _ => None,
+    };
+    if let Some(reason) = unfit {
         let message = format!("an RSA key of {bits} bits");
-        return Err(refuse(2, "rsa_key_too_small", &message));
+        return Err(refuse(2, reason, &message));
     }
     let signature = base64url(signature)
         .ok_or_else(|| refuse(2, "invalid_signature", "not canonical base64url"))?;

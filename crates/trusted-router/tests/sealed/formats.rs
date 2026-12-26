@@ -13,8 +13,9 @@ use crate::batches::hpke::PrivateHalf;
 use crate::batches::json::{parse, LoneSurrogate};
 use crate::batches::objects::{
     detail_plaintext, error_code, finished_read, kept_items, kept_runs, parse_sealed_create,
-    read_answer, read_one_spelling, rebuild, refusal_from_answer, returned_answer, FinalSummary,
-    Kept, OneSpelling, ReturnedAnswer, SealBlock, SealedDetail, SignedRefusal, REFUSAL_REASONS,
+    read_answer, read_one_spelling, rebuild, refusal_from_answer, returned_answer, DetailPlaintext,
+    FinalSummary, Kept, OneSpelling, ReturnedAnswer, SealBlock, SealedDetail, SignedRefusal,
+    REFUSAL_REASONS,
 };
 use crate::batches::recipient::Opener;
 use crate::batches::reply::{
@@ -22,9 +23,11 @@ use crate::batches::reply::{
     verify_stored_refusal, CreateReply,
 };
 use crate::batches::results::{check_single_answer, BatchView};
+use crate::Error;
 use ed25519_dalek::{Signer as _, SigningKey};
 use serde_json::{json, Value};
 use std::error::Error as _;
+use std::path::Path;
 use std::sync::Arc;
 
 /// That a rule of the formats refused, by its reason, and said why.
@@ -1002,4 +1005,23 @@ fn an_errors_description_keeps_what_the_gateway_said_to_itself() {
         "{shown}"
     );
     assert!(!shown.contains("quotes"), "{shown}");
+    // Nor of a request that is not valid, though the message says it all.
+    let detail = DetailPlaintext {
+        index: 3,
+        rule: "unit_rule".to_owned(),
+        message: "quotes \"a request\"".to_owned(),
+    };
+    let error = SealedBatchError::rejected(detail, Path::new("orders.sealed.json"));
+    let said = "request 3 is not valid (unit_rule): quotes \"a request\"";
+    assert_eq!(error.to_string(), said);
+    let parts = (error.rule(), error.detail_message(), error.index());
+    assert_eq!(
+        parts,
+        (Some("unit_rule"), Some("quotes \"a request\""), Some(3))
+    );
+    let shown = [format!("{error:?}"), format!("{:?}", Error::from(error))].concat();
+    assert!(shown.contains("sealed_request_rejected"), "{shown}");
+    for hidden in ["unit_rule", "quotes", "a request"] {
+        assert!(!shown.contains(hidden), "{shown}");
+    }
 }

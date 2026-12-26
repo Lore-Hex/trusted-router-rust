@@ -18,7 +18,9 @@ use super::files::{
     body_name, empty_file, missing_file, name_of, read_regular_file, unfit_file, FileRead,
     JobPlace, NewFile,
 };
-use super::frame::{batch_id, check_hex, from_base64, key_id, to_base64, Header, Suite};
+use super::frame::{
+    batch_id, check_batch_id, check_hex, from_base64, key_id, to_base64, Header, Suite,
+};
 use super::hpke::{Private, PrivateHalf};
 use super::json::{parse, Json, LoneSurrogate};
 use super::recipient::require_suite;
@@ -740,7 +742,8 @@ fn replaces_of(value: &Json<'_>, current: &str) -> Sealed<Replaces> {
     let not_sealed = |_| invalid("replaces does not hold a sealed batch's header and enc");
     let header = Header::parse(&raw_header).map_err(not_sealed)?;
     let id = batch_id(&header, &raw_header, &enc).map_err(not_sealed)?;
-    if held.get("batch_id").and_then(Json::text) != Some(id.as_str()) {
+    let given = held.get("batch_id").and_then(Json::text);
+    if check_batch_id(given.unwrap_or_default(), "replaces.batch_id").map_err(not_sealed)? != id {
         return Err(mismatch(
             "replaces.batch_id is not the hash of its header and enc",
         ));
