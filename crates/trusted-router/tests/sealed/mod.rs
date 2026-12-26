@@ -19,6 +19,8 @@ mod live;
 mod pool;
 mod reads;
 mod server;
+#[cfg(feature = "sealed-batches")]
+mod sigstore;
 mod support;
 mod tool;
 mod trust;

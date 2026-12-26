@@ -191,6 +191,12 @@ trusted-router = { version = "0.6", features = ["sealed-batches"] }
 serde_json = "1"
 ```
 
+With the feature on, `rustls` has a second cryptography provider in your program,
+`aws-lc-rs` beside `ring`. The SDK is ready for that. But where your own code makes a
+`rustls` configuration, it has to name its provider, or install one for the whole
+process with `CryptoProvider::install_default`: `rustls` does not choose between two,
+and panics.
+
 ```rust,no_run
 use futures_util::TryStreamExt;
 use serde_json::json;
@@ -345,7 +351,10 @@ feature `rustls-tls-native-roots` of `reqwest` 0.12, `reqwest` takes the system'
 authorities as well, which `SSL_CERT_FILE` can name, and the SDK cannot tell. The
 Sigstore root is updated from `tuf-repo-cdn.sigstore.dev`, at the first check and then
 at the first one after 12 hours, or after 10 minutes when an update failed. Until one
-succeeds, the root that ships with the package `sigstore-trust-root` is used.
+succeeds, the root that ships with the package `sigstore-trust-root` is used. The update
+takes no proxy from the environment either, and the certificate of its connection is
+checked against the authorities of your system. What it brings counts only when keys
+that the shipped root leads to have signed it.
 
 Encrypted batches have these limits in this client:
 

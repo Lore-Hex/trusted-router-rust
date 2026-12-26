@@ -441,24 +441,32 @@ async fn a_stored_batch_goes_from_a_client_to_the_gateway_and_is_followed() {
     assert_eq!(sent[0].body, body);
 }
 
-/// This build has no package that verifies a Sigstore bundle.
-#[tokio::test]
-async fn a_new_batch_is_refused_before_anything_is_fetched_or_written() {
-    let (world, server) = (World::new(), Server::new(Vec::new()));
-    let request = BatchRequest::new("a", json!({}));
-    let batch = NewSealedBatch::new(
+fn new_batch(world: &World) -> NewSealedBatch {
+    NewSealedBatch::new(
         "/v1/chat/completions",
         "unit/model",
-        [request],
+        [BatchRequest::new("a", json!({}))],
         world.file(),
-    );
+    )
+}
+
+/// Without the package that verifies a Sigstore bundle nothing is asked for. With it the
+/// gateway is asked for its key, and here it has none.
+#[tokio::test]
+async fn a_new_batch_without_the_package_or_without_a_key_ends_there_and_leaves_no_file() {
+    let no_key = Play::Say(http(200, "", b"{}"));
+    let (world, server) = (World::new(), Server::new(vec![no_key]));
     let batches = client(&server).build().unwrap().batches();
-    let error = refused(batches.create(batch).await);
-    let found = (error.kind(), error.reason(), error.step());
-    let kind = SealedBatchErrorKind::SealingKey;
-    assert_eq!(found, (kind, "sigstore_missing", Some(4)));
-    assert!(error.to_string().contains("`sealed-batches`"), "{error}");
-    assert!(server.sent().is_empty() && world.folder.names().is_empty());
+    let error = refused(batches.create(new_batch(&world)).await);
+    assert_eq!(error.kind(), SealedBatchErrorKind::SealingKey, "{error}");
+    let found = (error.step(), error.reason(), server.sent().len());
+    if cfg!(feature = "sealed-batches") {
+        assert_eq!(found, (Some(1), "invalid_envelope", 1));
+    } else {
+        assert_eq!(found, (Some(4), "sigstore_missing", 0));
+        assert!(error.to_string().contains("`sealed-batches`"), "{error}");
+    }
+    assert_eq!(world.folder.names(), Vec::<String>::new());
 }
 
 /// The key's own error comes first, and nothing is written or sent.
@@ -490,14 +498,9 @@ async fn a_create_says_what_is_wrong_with_the_api_key_or_with_another_setting() 
     };
     for (kind, builder) in builders() {
         let world = World::new();
-        let batch = NewSealedBatch::new(
-            "/v1/chat/completions",
-            "unit/model",
-            [BatchRequest::new("a", json!({}))],
-            world.file(),
-        );
         let batches = builder.build().unwrap().batches();
-        check(batches.create(batch).await.unwrap_err(), kind);
+        let error = batches.create(new_batch(&world)).await.unwrap_err();
+        check(error, kind);
         assert_eq!(world.folder.names(), Vec::<String>::new());
     }
     for known in [Known::Sealed, Known::Accepted] {

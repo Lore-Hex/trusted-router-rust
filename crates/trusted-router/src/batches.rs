@@ -21,6 +21,8 @@ mod read;
 mod recipient;
 mod reply;
 mod results;
+#[cfg(feature = "sealed-batches")]
+mod sigstore;
 mod stored;
 mod trust;
 

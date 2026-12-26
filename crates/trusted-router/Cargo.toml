@@ -18,6 +18,8 @@ authors.workspace = true
 [features]
 default = ["blocking"]
 blocking = []
+# Making new sealed batches: the packages that check the custody list's Sigstore signature.
+sealed-batches = ["dep:sigstore-trust-root", "dep:sigstore-verify"]
 
 [dependencies]
 async-stream.workspace = true
@@ -38,6 +40,8 @@ ring.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
+sigstore-trust-root = { workspace = true, optional = true }
+sigstore-verify = { workspace = true, optional = true }
 simple_asn1.workspace = true
 time.workspace = true
 thiserror.workspace = true

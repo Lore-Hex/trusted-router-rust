@@ -59,7 +59,7 @@ fn unsigned(list: &[u8]) -> Pair {
     AUTHORITY.pair_with(list, &making, |_| ())
 }
 
-fn chosen(root: &Root, pairs: [Option<&Pair>; 2]) -> Sealed<ChosenList> {
+pub(super) fn chosen(root: &Root, pairs: [Option<&Pair>; 2]) -> Sealed<ChosenList> {
     choose(root, pairs.map(Option::<&Pair>::cloned), &document(), NOW)
 }
 
@@ -567,17 +567,21 @@ fn the_name_in_a_real_certificate_is_read_and_other_bytes_have_none() {
     }
 }
 
-const KEY_CHECKS: &str = "sealing-document.json";
+pub(super) const KEY_CHECKS: &str = "sealing-document.json";
+
+/// The root of the shared evidence, with these tests' own verifier.
+fn shared_root(file: &Value) -> Root {
+    let root: Value = serde_json::from_str(text(&file["trusted_root_json"])).unwrap();
+    Root::updated(Arc::new(Verifier::of(&root)), None)
+}
 
 /// The check of the shared evidence at its own time, with what this case has in place of
 /// the valid parts.
-fn check_shared(file: &Value, case: &Value) -> Sealed<CheckedKey> {
+fn check_shared(root: &Root, file: &Value, case: &Value) -> Sealed<CheckedKey> {
     let part = |name: &str| {
         let given = case.get(name).unwrap_or(&file["valid"][name]);
         text(given).as_bytes().to_vec()
     };
-    let root: Value = serde_json::from_str(text(&file["trusted_root_json"])).unwrap();
-    let root = Root::updated(Arc::new(Verifier::of(&root)), None);
     let now = number(&file["now"]);
     let key_set = parse(text(&file["jwks_json"]), LoneSurrogate::Refuse).unwrap();
     let from = authenticated(&part("answer_json"), &key_set, now)?;
@@ -585,22 +589,28 @@ fn check_shared(file: &Value, case: &Value) -> Sealed<CheckedKey> {
         list: part("custody_list_json"),
         bundle: part("custody_bundle_json"),
     };
-    let chosen = choose(&root, [Some(pair)], &from.document, now)?;
+    let chosen = choose(root, [Some(pair)], &from.document, now)?;
     checked_key(from, chosen, now)
 }
 
 /// The key of the shared evidence, as its check gives it.
 pub(super) fn shared_key() -> CheckedKey {
-    check_shared(&vectors(KEY_CHECKS), &json!({})).unwrap()
+    let file = vectors(KEY_CHECKS);
+    check_shared(&shared_root(&file), &file, &json!({})).unwrap()
 }
 
 #[test]
 fn every_case_of_the_shared_key_checks() {
+    every_shared_key_check(&shared_root(&vectors(KEY_CHECKS)));
+}
+
+/// Every case has its outcome, with this verifier for the shared evidence's root.
+pub(super) fn every_shared_key_check(root: &Root) {
     let seen = Seen::default();
     let file = vectors(KEY_CHECKS);
     for case in seen.cases(KEY_CHECKS, "cases") {
         let (name, expect) = (text(&case["variant"]), &case["expect"]);
-        let check = || check_shared(&file, &case);
+        let check = || check_shared(root, &file, &case);
         if expect["accepted"] == true {
             let key = check().unwrap_or_else(|error| panic!("{name}: {error}"));
             assert_eq!(expect["epoch_id"], key.epoch.epoch_id, "{name}");

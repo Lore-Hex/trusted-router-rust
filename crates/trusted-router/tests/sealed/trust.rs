@@ -104,9 +104,13 @@ async fn a_build_without_the_package_refuses_at_step_4_before_anything_is_fetche
     let got = check.checker.check(b"no".to_vec(), NOW).await;
     refused("check", 4, "sigstore_missing", got);
     assert_eq!(check.hosts.told().fetched.len(), 0);
-    // As this build is.
-    let got = trust::production().ready();
-    refused("this build", 4, "sigstore_missing", got);
+    // So does this build, unless it has the package.
+    let ready = trust::production().ready();
+    if cfg!(feature = "sealed-batches") {
+        ready.unwrap();
+    } else {
+        refused("this build", 4, "sigstore_missing", ready);
+    }
 }
 
 #[tokio::test]

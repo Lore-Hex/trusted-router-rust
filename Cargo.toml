@@ -37,6 +37,9 @@ rustls = { version = "0.23.45", default-features = false, features = ["ring", "s
 serde = { version = "1.0.219", features = ["derive"] }
 serde_json = "1.0.140"
 sha2 = "0.10.8"
+# The signature of the custody list, for new sealed batches (the feature `sealed-batches`).
+sigstore-trust-root = { version = "0.18.0", default-features = false, features = ["tuf", "rustls", "aws-lc-rs"] }
+sigstore-verify = { version = "0.18.0", default-features = false, features = ["aws-lc-rs"] }
 # Keep the attestation dependency graph compatible with the declared Rust 1.88 MSRV.
 simple_asn1 = "=0.6.3"
 time = "=0.3.47"

@@ -16,7 +16,9 @@
 - `BlockingClient::batches` has the same calls, with an iterator of results.
 - The feature `sealed-batches`, which is off by default. Making a new sealed batch
   needs it, since it brings the packages that check the Sigstore signature of the
-  custody list. Every other call works without it.
+  custody list. Every other call works without it. With the feature on, `rustls` has
+  two cryptography providers in your program, so code of your own that makes a `rustls`
+  configuration has to name one.
 - `Error::SealedBatch` with a `SealedBatchError`, `ErrorKind::SealedBatch`, and
   `Error::sealed_batch_error`. The C ABI's error kinds get the number 14 for it.
 

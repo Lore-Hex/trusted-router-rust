@@ -314,7 +314,10 @@ pub(super) async fn fetch(
     .await
 }
 
-/// This build has no package that verifies a Sigstore bundle.
+/// The package that verifies a Sigstore bundle, in a build that has it.
+#[cfg(feature = "sealed-batches")]
+const SIGSTORE: Option<&dyn Sigstore> = Some(&super::sigstore::Packages);
+#[cfg(not(feature = "sealed-batches"))]
 const SIGSTORE: Option<&dyn Sigstore> = None;
 
 impl Sources for Network {

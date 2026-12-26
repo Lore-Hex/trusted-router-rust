@@ -28,6 +28,13 @@ jobs:
         run: cargo clippy --workspace --all-targets --all-features -- -D warnings
       - name: Test
         run: cargo test --workspace --all-features
+      # As the crate is built when nobody asks for a feature: a new sealed batch is
+      # refused there, and everything else about batches works.
+      - name: Lint and test without the feature sealed-batches
+        if: runner.os == 'Linux'
+        run: |
+          cargo clippy -p trusted-router --all-targets -- -D warnings
+          cargo test -p trusted-router --lib batches
       - name: Boundary mutation gate
         run: |
           python scripts/test_mutation_check.py
