@@ -1,5 +1,6 @@
 //! The requests of sealed batches as they go out, over connections of this machine.
 
+use super::hosts::AUTHORITY;
 use super::server::{http, Play, Sent, Server};
 use crate::batches::call::{Outside, Reply, Request};
 use crate::batches::live::Live;
@@ -134,6 +135,32 @@ async fn the_routes_are_at_the_root_of_the_api_host() {
         let live = live(client(&server).api_base_url(server.url(base)));
         assert_eq!(live.ask(&Request::SealingKey).await.unwrap().status, 200);
         assert_eq!(server.sent()[0].line(), line, "{base}");
+    }
+}
+
+#[tokio::test]
+async fn each_connection_checks_the_hosts_certificate() {
+    for request in [create(), read(), Request::SealingKey] {
+        for (host, is_trusted) in [
+            ("unit.test", true),
+            ("unit.test", false),
+            ("other.test", true),
+        ] {
+            let answer = Play::Say(http(200, "", b"{}"));
+            let server = Server::secure(vec![answer], AUTHORITY.server("unit.test"));
+            let port = server.address.port();
+            let mut builder = Client::builder()
+                .api_key(KEY)
+                .api_base_url(format!("https://{host}:{port}/v1"))
+                .resolve_hostname(host, server.address);
+            if is_trusted {
+                builder = builder.root_certificate_pem(AUTHORITY.root_pem());
+            }
+            let is_taken = is_trusted && host == "unit.test";
+            let reply = live(builder).ask(&request).await;
+            assert_eq!(reply.is_ok(), is_taken, "{host} {is_trusted}");
+            assert_eq!(server.sent().len(), usize::from(is_taken));
+        }
     }
 }
 

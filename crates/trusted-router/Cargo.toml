@@ -51,6 +51,7 @@ zeroize.workspace = true
 libc.workspace = true
 
 [dev-dependencies]
+rustls.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
 wiremock.workspace = true
 

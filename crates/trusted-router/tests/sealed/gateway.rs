@@ -6,6 +6,7 @@
 
 use super::files::{place, Folder};
 use super::holder::{bytes_of, random, signed, Holder, NOW};
+use super::hosts::Hosts;
 use super::support::{to_b64, KeyStore};
 use crate::batches::call::{Answer, Outside, Reply, Request, Waiting};
 use crate::batches::files::name_of;
@@ -20,6 +21,7 @@ use crate::batches::job::{
 use crate::batches::json::{parse, LoneSurrogate};
 use crate::batches::objects::summary_from_read;
 use crate::batches::results::BatchView;
+use crate::batches::trust::Checker;
 use crate::batches::Batches;
 use bytes::Bytes;
 use ed25519_dalek::SigningKey;
@@ -340,9 +342,10 @@ impl Gateway {
 
 // --- a client of it -----------------------------------------------------------------------
 
-/// The gateway with the key that a client has.
+/// The gateway with the key that a client has, and what checks its sealing key.
 struct Client {
     gateway: Arc<Mutex<Gateway>>,
+    checker: Arc<Checker>,
     key: Option<String>,
 }
 
@@ -400,6 +403,10 @@ impl Outside for Client {
         }
         Box::pin(ready(()))
     }
+
+    fn checker(&self) -> Arc<Checker> {
+        Arc::clone(&self.checker)
+    }
 }
 
 /// What the job file says of a batch that was sealed for a test.
@@ -430,16 +437,23 @@ impl Default for Sealing<'_> {
     }
 }
 
-/// A gateway, clients of it, and a folder for their files.
+/// A gateway with the hosts that vouch for it, clients of it, and a folder for their
+/// files.
 pub(super) struct World {
     pub(super) folder: Folder,
+    pub(super) hosts: Hosts,
+    /// The one of all of these clients.
+    checker: Arc<Checker>,
     gateway: Arc<Mutex<Gateway>>,
 }
 
 impl World {
     pub(super) fn new() -> Self {
+        let hosts = Hosts::new();
         Self {
             folder: Folder::new(),
+            checker: hosts.checker(),
+            hosts,
             gateway: Arc::new(Mutex::new(Gateway::new())),
         }
     }
@@ -456,6 +470,7 @@ impl World {
         Batches {
             outside: Arc::new(Client {
                 gateway: Arc::clone(&self.gateway),
+                checker: Arc::clone(&self.checker),
                 key: key.map(str::to_owned),
             }),
         }

@@ -5,10 +5,12 @@ use super::error::{Sealed, SealedBatchError};
 use super::frame::to_base64;
 use super::objects::{error_code, read_answer, MAX_CREATE_REPLY};
 use super::results::BatchView;
+use super::trust::Checker;
 use bytes::Bytes;
 use std::future::Future;
 use std::io;
 use std::pin::Pin;
+use std::sync::Arc;
 use std::time::Duration;
 
 /// A future of what one of the traits here stands for.
@@ -84,6 +86,9 @@ pub(super) trait Outside: Send + Sync {
     fn elapsed(&self) -> Duration;
 
     fn pause(&self, time: Duration) -> Waiting<'_, ()>;
+
+    /// What checks a sealing key before anything is sealed to it.
+    fn checker(&self) -> Arc<Checker>;
 }
 
 /// File work and long computations, away from the threads that run futures. When

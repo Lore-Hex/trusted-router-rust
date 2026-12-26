@@ -33,6 +33,7 @@ rand = "0.8.5"
 reqwest = { version = "0.12.15", default-features = false, features = ["json", "stream", "rustls-tls-webpki-roots"] }
 bytes = "1.10.1"
 ring = { version = "0.17.14", default-features = false, features = ["alloc"] }
+rustls = { version = "0.23.45", default-features = false, features = ["ring", "std", "tls12"] }
 serde = { version = "1.0.219", features = ["derive"] }
 serde_json = "1.0.140"
 sha2 = "0.10.8"

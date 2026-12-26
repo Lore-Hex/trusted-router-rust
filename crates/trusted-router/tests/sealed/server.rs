@@ -1,7 +1,9 @@
 //! A server on this machine that says exactly what a test gives it, once for each
 //! connection, and keeps what it was sent.
 
-use std::io::{Read as _, Write as _};
+use rustls::pki_types::{CertificateDer, PrivateKeyDer};
+use rustls::{ServerConfig, ServerConnection, StreamOwned};
+use std::io::{Read, Write};
 use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -57,7 +59,11 @@ pub(super) struct Server {
     done: Arc<AtomicBool>,
 }
 
-fn read_request(stream: &mut TcpStream) -> Option<Sent> {
+/// A connection, encrypted or not.
+trait Exchange: Read + Write {}
+impl<T: Read + Write> Exchange for T {}
+
+fn read_request(stream: &mut dyn Exchange) -> Option<Sent> {
     let mut data = Vec::new();
     let mut part = [0; 4096];
     let end = loop {
@@ -88,7 +94,7 @@ fn read_request(stream: &mut TcpStream) -> Option<Sent> {
     Some(sent)
 }
 
-fn play(stream: &mut TcpStream, play: Play) {
+fn play(stream: &mut dyn Exchange, play: Play) {
     let (pause, parts) = match play {
         Play::Say(all) => (Duration::ZERO, vec![all]),
         Play::Slowly(pause, parts) => (pause, parts),
@@ -99,13 +105,41 @@ fn play(stream: &mut TcpStream, play: Play) {
             return; // the other side has gone
         }
     }
-    let _ = stream.shutdown(Shutdown::Write);
+    let _ = stream.flush();
+}
+
+/// A host's certificate and its private key, in their DER forms.
+pub(super) struct Identity {
+    pub(super) certificate: Vec<u8>,
+    pub(super) private: Vec<u8>,
+}
+
+impl Identity {
+    fn config(self) -> Arc<ServerConfig> {
+        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let private = PrivateKeyDer::Pkcs8(self.private.into());
+        let config = ServerConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(vec![CertificateDer::from(self.certificate)], private);
+        Arc::new(config.unwrap())
+    }
 }
 
 impl Server {
     /// Plays each of these to one connection. Any further connection is answered
     /// 500, so that a request too many is seen and not waited for.
     pub(super) fn new(plays: Vec<Play>) -> Self {
+        Self::start(plays, None)
+    }
+
+    /// The same over TLS, with this identity.
+    pub(super) fn secure(plays: Vec<Play>, identity: Identity) -> Self {
+        Self::start(plays, Some(identity.config()))
+    }
+
+    fn start(plays: Vec<Play>, config: Option<Arc<ServerConfig>>) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
         let (sent, done) = (
@@ -120,14 +154,30 @@ impl Server {
                     return;
                 }
                 let mut stream = stream.unwrap();
-                let Some(request) = read_request(&mut stream) else {
-                    continue;
+                let mut answer = |stream: &mut dyn Exchange| {
+                    // One that ends before its request, or a client that does not
+                    // trust this server, asks for nothing.
+                    let Some(request) = read_request(stream) else {
+                        return;
+                    };
+                    log.lock().unwrap().push(request);
+                    let next = plays
+                        .next()
+                        .unwrap_or_else(|| Play::Say(http(500, "", b"")));
+                    play(stream, next);
                 };
-                log.lock().unwrap().push(request);
-                let next = plays
-                    .next()
-                    .unwrap_or_else(|| Play::Say(http(500, "", b"")));
-                play(&mut stream, next);
+                match &config {
+                    None => answer(&mut stream),
+                    Some(config) => {
+                        let connection = ServerConnection::new(Arc::clone(config)).unwrap();
+                        let mut secure = StreamOwned::new(connection, stream);
+                        answer(&mut secure);
+                        secure.conn.send_close_notify();
+                        let _ = secure.flush();
+                        stream = secure.sock;
+                    }
+                }
+                let _ = stream.shutdown(Shutdown::Write);
             }
         });
         Self {

@@ -9,6 +9,7 @@
 //! an attempt has.
 
 use super::call::{Answer, Outside, Reply, Request, Waiting};
+use super::trust::{self, Checker};
 use crate::client::{owned_http_builder, CallOptions, Client};
 use crate::transport::policy::parse_retry_after;
 use crate::{Error, Result};
@@ -16,8 +17,8 @@ use http::header::{HeaderMap, HeaderValue, ACCEPT, ACCEPT_ENCODING, CONTENT_TYPE
 use http::Method;
 use std::future::Future;
 use std::io;
-use std::sync::{LazyLock, OnceLock};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::sync::{Arc, LazyLock, OnceLock};
+use std::time::{Duration, Instant};
 use url::Url;
 
 /// The most time that the whole answer to `GET /sealing-key` may take.
@@ -252,9 +253,7 @@ impl Outside for Live {
     }
 
     fn clock(&self) -> u64 {
-        // A clock before 1970 is one at which no evidence counts.
-        let now = SystemTime::now().duration_since(UNIX_EPOCH);
-        now.map_or(0, |now| now.as_secs())
+        trust::clock()
     }
 
     fn elapsed(&self) -> Duration {
@@ -264,5 +263,9 @@ impl Outside for Live {
 
     fn pause(&self, time: Duration) -> Waiting<'_, ()> {
         Box::pin(tokio::time::sleep(time))
+    }
+
+    fn checker(&self) -> Arc<Checker> {
+        trust::production()
     }
 }

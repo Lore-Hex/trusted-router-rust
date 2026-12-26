@@ -1,8 +1,10 @@
 //! Batches of requests, sealed on this machine by default.
 
 mod call;
+mod custody;
 mod document;
 mod error;
+mod evidence;
 mod files;
 mod frame;
 mod hpke;
@@ -15,6 +17,7 @@ mod recipient;
 mod reply;
 mod results;
 mod stored;
+mod trust;
 
 #[cfg(test)]
 #[allow(

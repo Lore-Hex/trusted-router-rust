@@ -2,7 +2,7 @@
 //! (`sealed-batches.source.json` names the commit and each file's SHA-256), and
 //! the inventory of the cases that a test runs.
 
-use crate::batches::error::SealedBatchError;
+use crate::batches::error::{Sealed, SealedBatchError, SealedBatchErrorKind};
 use crate::batches::hpke::PrivateHalf;
 use crate::batches::objects::ReturnedAnswer;
 use crate::batches::recipient::{open_message, DecapsulateFuture, ExternalResultKey, Opener};
@@ -13,6 +13,7 @@ use futures_util::FutureExt as _;
 use serde_json::Value;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
+use std::error::Error as _;
 use std::fs;
 use std::future::Future;
 use std::path::PathBuf;
@@ -83,6 +84,19 @@ pub(super) fn unhex(value: &Value) -> Vec<u8> {
 
 pub(super) fn unhex32(value: &Value) -> [u8; 32] {
     unhex(value).try_into().unwrap()
+}
+
+/// Fails unless the sealing key's check refused by this rule, and gives the message.
+pub(super) fn refused<T>(what: &str, step: u8, reason: &str, got: Sealed<T>) -> String {
+    let error = got.err().unwrap_or_else(|| panic!("{what}: taken"));
+    let named = (error.kind(), error.step(), error.reason());
+    let expected = (SealedBatchErrorKind::SealingKey, Some(step), reason);
+    assert_eq!(named, expected, "{what}: {error}");
+    let message = error.to_string();
+    let start = format!("sealing key check {step} refused ({reason}): ");
+    assert!(message.starts_with(&start), "{what}: {message}");
+    assert!(error.source().is_none(), "{what}");
+    message
 }
 
 /// The value of a future that has nothing to wait for.

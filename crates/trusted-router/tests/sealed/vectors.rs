@@ -51,7 +51,7 @@ const FILES: [(&str, &str); 15] = [
         "nothing: ML-KEM-768, which this library does not carry",
     ),
     ("receipt-refusal-detail.json", "this file"),
-    ("sealing-document.json", "evidence.rs"),
+    ("sealing-document.json", "custody.rs"),
     ("sealing.json", "this file"),
     ("spelling.json", "this file"),
     ("tool.json", "tool.rs"),

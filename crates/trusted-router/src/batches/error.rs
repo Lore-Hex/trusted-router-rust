@@ -393,6 +393,12 @@ impl SealedBatchError {
         self
     }
 
+    /// Adds to the message.
+    pub(super) fn with_note(mut self, note: &str) -> Self {
+        self.message.push_str(note);
+        self
+    }
+
     pub(super) fn with_path(mut self, path: &Path) -> Self {
         self.details.path = Some(path.to_owned());
         self
