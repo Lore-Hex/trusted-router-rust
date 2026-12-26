@@ -246,31 +246,43 @@ fn digest_for(list: &[u8]) -> impl Fn(&mut Value) + '_ {
     |v| v["messageSignature"]["messageDigest"]["digest"] = to_b64(sha256(list)).into()
 }
 
+/// Pairs of this list that verify, with this log time.
+pub(super) fn signed_well(list: &[u8], at: u64) -> Vec<Pair> {
+    let edits: [&dyn Fn(&mut Value); 6] = [
+        &|_| (),
+        &no_digest,
+        &null_digest,
+        &line_feed,
+        &|v| {
+            v["verificationMaterial"]["tlogEntries"][0]["integratedTime"] = at.into();
+        },
+        &|v| v["verificationMaterial"]["timestampVerificationData"] = json!({}),
+    ];
+    let making = Making {
+        at,
+        ..Making::default()
+    };
+    let pairs = edits.map(|edit| AUTHORITY.pair_with(list, &making, edit));
+    pairs.into()
+}
+
 #[test]
 fn a_signed_list_verifies_and_its_exact_bytes_are_the_evidence() {
-    let edits: [Edit; 6] = [
-        |_| (),
-        no_digest,
-        null_digest,
-        line_feed,
-        |v| {
-            v["verificationMaterial"]["tlogEntries"][0]["integratedTime"] = NOW.into();
-        },
-        |v| v["verificationMaterial"]["timestampVerificationData"] = json!({}),
-    ];
-    for edit in edits {
-        let pair = pair_with(&list(), edit);
+    for pair in signed_well(&list(), NOW) {
         let got = chosen(&updated(), [None, Some(&pair)]).unwrap();
         assert!(got.pair.list == pair.list && got.pair.bundle == pair.bundle);
         assert!(got.list == own_list() && got.lists == [own_list()]);
     }
 }
 
-#[test]
-fn a_bundle_that_does_not_verify_for_this_list_and_this_signer_is_refused() {
-    let list = list();
-    let more = [&list[..], b" "].concat();
-    let own = Making::default();
+/// Pairs that do not verify for this list and this signer, each with what is wrong
+/// with it. All else about them is as it should be, with this log time.
+pub(super) fn signed_wrongly(list: &[u8], at: u64) -> Vec<(&'static str, Pair)> {
+    let more = [list, b" "].concat();
+    let own = Making {
+        at,
+        ..Making::default()
+    };
     let another = SIGNER.replace("custody-list-gcp", "another");
     let pattern = SIGNER.replace("github.com", "githubxcom");
     let longer = format!("{SIGNER}-2");
@@ -301,7 +313,7 @@ fn a_bundle_that_does_not_verify_for_this_list_and_this_signer_is_refused() {
         (
             "whose certificate had ended at the log time",
             Making {
-                signed_at: Some(NOW - 1000),
+                signed_at: Some(at - 1000),
                 ..own
             },
         ),
@@ -330,17 +342,16 @@ fn a_bundle_that_does_not_verify_for_this_list_and_this_signer_is_refused() {
             },
         ),
     ];
+    let mut pairs = Vec::new();
     for (name, making) in makings {
         for edit in [|_: &mut Value| (), no_digest] {
-            let got = only(&AUTHORITY.pair_with(&list, &making, edit));
-            let message = refused(name, 4, "custody_signature_invalid", got);
-            assert!(message.ends_with(": the signed list could not be verified"));
+            pairs.push((name, AUTHORITY.pair_with(list, &making, edit)));
         }
     }
     let edits: [(&str, Edit); 9] = [
         ("with another log time than the log signed", |v| {
-            let entry = &mut v["verificationMaterial"]["tlogEntries"][0];
-            entry["integratedTime"] = (NOW + 1).to_string().into();
+            let time = &mut v["verificationMaterial"]["tlogEntries"][0]["integratedTime"];
+            *time = (text(time).parse::<u64>().unwrap() - 1).to_string().into();
         }),
         ("without a proof of inclusion", |v| {
             let entry = &mut v["verificationMaterial"]["tlogEntries"][0];
@@ -373,17 +384,23 @@ fn a_bundle_that_does_not_verify_for_this_list_and_this_signer_is_refused() {
         }),
     ];
     for (name, edit) in edits {
-        let got = only(&pair_with(&list, edit));
-        refused(name, 4, "custody_signature_invalid", got);
+        pairs.push((name, AUTHORITY.pair_with(list, &own, edit)));
     }
-    let got = only(&pair_with(&list, digest_for(&more)));
-    let name = "with the digest of other bytes";
-    refused(name, 4, "custody_signature_invalid", got);
-    let bundle = pair(&list).bundle;
-    let got = only(&Pair { list: more, bundle });
-    refused("of another list", 4, "custody_signature_invalid", got);
-    let got = only(&Authority::new().pair(&list));
-    refused("of another authority", 4, "custody_signature_invalid", got);
+    let digest = AUTHORITY.pair_with(list, &own, digest_for(&more));
+    pairs.push(("with the digest of other bytes", digest));
+    let another = Authority::new().pair_with(list, &own, |_| ());
+    pairs.push(("of another authority", another));
+    let bundle = AUTHORITY.pair_with(list, &own, |_| ()).bundle;
+    pairs.push(("of another list", Pair { list: more, bundle }));
+    pairs
+}
+
+#[test]
+fn a_bundle_that_does_not_verify_for_this_list_and_this_signer_is_refused() {
+    for (name, pair) in signed_wrongly(&list(), NOW) {
+        let message = refused(name, 4, "custody_signature_invalid", only(&pair));
+        assert!(message.ends_with(": the signed list could not be verified"));
+    }
 }
 
 /// What a verifier says that is less careful than it should be.

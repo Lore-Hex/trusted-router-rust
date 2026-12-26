@@ -364,7 +364,7 @@ pub(super) fn read_base64(text: &str) -> Option<Vec<u8>> {
 
 /// The list's log time, once its bundle verified for the exact bytes, the signer and
 /// the issuer.
-fn verify_pair(root: &Root, pair: &Pair) -> Sealed<u64> {
+pub(super) fn verify_pair(root: &Root, pair: &Pair) -> Sealed<u64> {
     if pair.list.is_empty() || pair.list.len() > MAX_CUSTODY_LIST {
         let message = "the list must fit in 16 KiB";
         return Err(refuse(4, "invalid_custody_list", message));

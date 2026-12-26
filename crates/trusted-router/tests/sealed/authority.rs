@@ -305,8 +305,11 @@ impl Authority {
         let identity = [uri(making.identity)];
         let names = making.names.unwrap_or(&identity);
         let mut extensions = self.leaf_extensions("1.3.6.1.5.5.7.3.3", names);
+        // Sigstore's certificates say who vouched for the name twice.
         let issuer = making.issuer.as_bytes();
         extensions.push(extension("1.3.6.1.4.1.57264.1.1", false, issuer));
+        let issuer = der(0x0c, &[issuer]);
+        extensions.push(extension("1.3.6.1.4.1.57264.1.8", false, &issuer));
         let mut parts = Certificate {
             name: "",
             key: &key,
