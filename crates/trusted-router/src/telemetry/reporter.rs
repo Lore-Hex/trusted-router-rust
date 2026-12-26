@@ -126,10 +126,21 @@ pub(crate) type DebugEcho = Arc<dyn Fn(&str) + Send + Sync>;
 
 /// What the SDK-owned beacon client is built from: the same root
 /// certificates and DNS overrides as the other SDK-owned transports.
-#[derive(Debug, Clone, Default)]
+#[derive(Clone, Default)]
 pub(crate) struct OwnedTransport {
     pub(crate) root_certificate_pems: Vec<Vec<u8>>,
     pub(crate) host_resolutions: BTreeMap<String, SocketAddr>,
+}
+
+// The certificates only by their number: their bytes would fill a screen.
+impl fmt::Debug for OwnedTransport {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("OwnedTransport")
+            .field("root_certificates", &self.root_certificate_pems.len())
+            .field("host_resolutions", &self.host_resolutions)
+            .finish()
+    }
 }
 
 impl OwnedTransport {

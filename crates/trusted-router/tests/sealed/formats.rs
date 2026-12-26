@@ -2,7 +2,7 @@
 //! right but for one thing. The shared vectors give whole objects, and do not
 //! reach every rule alone.
 
-use super::support::{b64, epoch_id, list, now, text, to_b64, vectors, KeyStore, X25519};
+use super::support::{b64, epoch_id, list, opens, text, to_b64, vectors, KeyStore, X25519};
 use crate::batches::error::{Sealed, SealedBatchError, SealedBatchErrorKind};
 use crate::batches::frame::{
     answer_message, batch_id, check_batch_id, check_hex, check_text, from_base64, from_hex, hex,
@@ -975,7 +975,7 @@ fn a_key_that_is_kept_elsewhere_opens_as_the_seed_does_and_its_error_goes_on() {
     let info = super::support::unhex(&case["answers"][0]["info_hex"]);
     let (enc, ciphertext) = (b64(&answer["enc"]), b64(&answer["ciphertext"]));
     let open = |store: KeyStore, info: &[u8]| {
-        now(Opener::External(Arc::new(store)).open(&enc, info, &ciphertext))
+        opens(&Opener::External(Arc::new(store)), &enc, info, &ciphertext)
     };
     let of = |seed: &[u8; 32]| KeyStore::new(PrivateHalf::from_seed(seed));
     let opened = open(of(&seed), &info).unwrap();

@@ -29,6 +29,12 @@ pub use attestation::{
     TrustReleaseDataPolicy, TrustReleaseTls, EXPORTER_LABEL, EXPORTER_LENGTH, GCP_ISSUER,
     GCP_JWKS_URL,
 };
+pub use batches::{
+    Batches, DecapsulateFuture, ExternalResultKey, ReplacedBatch, ReplacedEvidence, SealedBatchEnd,
+    SealedBatchError, SealedBatchErrorKind, SealedBatchJob, SealedBatchOutcome, SealedBatchResult,
+    SealedBatchResultStream, SealedBatchState, SealedBatchStatus, SealedBatchSummary,
+    SealedBatchUsage,
+};
 #[cfg(feature = "blocking")]
 pub use blocking::BlockingClient;
 pub use client::{CallOptions, Client, ClientBuilder, Plane};

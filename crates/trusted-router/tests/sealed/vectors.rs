@@ -3,8 +3,8 @@
 //! nobody runs fails.
 
 use super::support::{
-    b64, epoch_id, fixtures, list, now, number, opener_of, signing, text, unhex, unhex32,
-    vector_bytes, vector_files, vectors, view_of, Seen, X25519, XWING,
+    answer_opens, b64, epoch_id, fixtures, list, now, number, opener_of, signing, text, unhex,
+    unhex32, vector_bytes, vector_files, vectors, view_of, Seen, X25519, XWING,
 };
 use crate::batches::error::{Sealed, SealedBatchError, SealedBatchErrorKind};
 use crate::batches::frame::{
@@ -24,9 +24,7 @@ use crate::batches::reply::{
     verify_batch_object, verify_create_reply, verify_detail, verify_stored_receipt,
     verify_stored_refusal, CreateReply,
 };
-use crate::batches::results::{
-    check_answers, check_single_answer, check_summary, open_answer, BatchView,
-};
+use crate::batches::results::{check_answers, check_single_answer, check_summary, BatchView};
 use ring::aead::{Aad, LessSafeKey, Nonce, UnboundKey, AES_256_GCM};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
@@ -744,7 +742,7 @@ mod run {
                     };
                     let opened = answers
                         .iter()
-                        .map(|answer| now(open_answer(answer, &view, opener)));
+                        .map(|answer| answer_opens(answer, &view, opener));
                     opened.collect()
                 });
                 match opened {
@@ -837,7 +835,7 @@ mod run {
         assert_eq!(answers[0].index, number(&opened["index"]));
         assert_eq!(answers[0].run, text(&opened["run"]));
         let opener = opener_of(&case["result_key"]).unwrap();
-        let plaintext = now(open_answer(&answers[0], &view, &opener)).unwrap();
+        let plaintext = answer_opens(&answers[0], &view, &opener).unwrap();
         assert_eq!(plaintext, text(&opened["plaintext"]).as_bytes());
         let refused = &answers[number(&reported["position"]) as usize];
         let found = verdict(check_single_answer(refused, &view));

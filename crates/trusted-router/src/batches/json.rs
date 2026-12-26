@@ -10,6 +10,7 @@
 //! A text that is not JSON gives `None`. Nothing of it goes into an error: it
 //! may be an opened answer or a job file.
 
+use serde_json::Value;
 use std::borrow::Cow;
 use std::collections::HashSet;
 use std::fmt;
@@ -137,6 +138,22 @@ impl<'a> Json<'a> {
         match self {
             Self::Number(spelled) => spelled.parse().ok().filter(|value| *value <= 1 << 53),
             _ => None,
+        }
+    }
+
+    /// The value as a caller gets it. Of a member given twice the last counts. A
+    /// number beyond binary64 has no such value and is null.
+    pub(super) fn to_value(&self) -> Value {
+        match self {
+            Self::Null => Value::Null,
+            Self::Flag(flag) => Value::Bool(*flag),
+            Self::Number(spelled) => serde_json::from_str(spelled).unwrap_or_default(),
+            Self::Text(text) => Value::String(text.to_string()),
+            Self::List(entries) => entries.iter().map(Self::to_value).collect(),
+            Self::Object(members) => members
+                .iter()
+                .map(|member| (member.name.to_string(), member.value.to_value()))
+                .collect(),
         }
     }
 

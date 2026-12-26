@@ -237,6 +237,10 @@ impl ClientBuilder {
         let http = self
             .http_client
             .unwrap_or_else(|| credential_free_http.clone());
+        let owned_transport = OwnedTransport {
+            root_certificate_pems: self.root_certificate_pems,
+            host_resolutions: self.host_resolutions,
+        };
         // The beacon reporter is plain state until the first recorded call:
         // no worker, no HTTP client, nothing on the wire (§6.2). When
         // telemetry is off there is no reporter at all.
@@ -250,10 +254,7 @@ impl ClientBuilder {
             config.success_sample_rate = self.telemetry_sample_rate;
             config.debug = std::env::var("TRUSTEDROUTER_TELEMETRY_DEBUG")
                 .is_ok_and(|value| value.trim() == "1");
-            config.transport = OwnedTransport {
-                root_certificate_pems: self.root_certificate_pems.clone(),
-                host_resolutions: self.host_resolutions.clone(),
-            };
+            config.transport = owned_transport.clone();
             let sink: Arc<dyn TelemetrySink> = Arc::new(TelemetryReporter::new(config));
             sink
         });
@@ -274,6 +275,7 @@ impl ClientBuilder {
             headers: self.headers,
             http,
             credential_free_http,
+            owned_transport: Arc::new(owned_transport),
         })
     }
 }
@@ -335,6 +337,9 @@ pub struct Client {
     pub(crate) headers: BTreeMap<String, String>,
     pub(crate) http: reqwest::Client,
     pub(crate) credential_free_http: reqwest::Client,
+    /// What the SDK-owned transports are built from, for the ones that are built
+    /// later: those of sealed batches.
+    pub(crate) owned_transport: Arc<OwnedTransport>,
 }
 
 impl Client {

@@ -5,8 +5,10 @@
 use super::error::{Sealed, SealedBatchError};
 use super::frame::Suite;
 use super::hpke::{check_public, open_shared, Private, PrivateHalf, Refused};
+use super::job::HeldKey;
 use std::error::Error as StdError;
 use std::future::Future;
+use std::path::Path;
 use std::pin::Pin;
 use std::sync::Arc;
 
@@ -68,17 +70,65 @@ pub(super) enum Opener {
 }
 
 impl Opener {
-    /// Opens one single-shot message with empty additional data. An error of the
-    /// caller's key goes on as the source of the one that comes back.
-    pub(super) async fn open(&self, enc: &[u8], info: &[u8], ciphertext: &[u8]) -> Sealed<Vec<u8>> {
-        let unopened = |Refused| SealedBatchError::format("hpke_open", "");
-        let shared = match self {
-            Self::Seed(private) => private.decapsulate(enc).map_err(unopened)?,
+    /// What opens the answers of a job: its own seed, or the caller's key, whose
+    /// name the job file holds. The job's file is `file`.
+    pub(super) fn of(
+        held: &HeldKey,
+        given: Option<&Arc<dyn ExternalResultKey>>,
+        file: &Path,
+    ) -> Sealed<Self> {
+        match (held, given) {
+            (HeldKey::Seed(seed), _) => Ok(Self::Seed(PrivateHalf::from_seed(seed))),
+            (HeldKey::External(_), Some(key)) => {
+                require_suite(suite_of(&**key)?)?;
+                Ok(Self::External(Arc::clone(key)))
+            }
+            (HeldKey::External(name), None) => {
+                let message = format!(
+                    "the job's result key is kept elsewhere ({name}); open the job with that \
+                     key to open its answers"
+                );
+                Err(SealedBatchError::job_file(
+                    "result_key_missing",
+                    message,
+                    Some(file),
+                ))
+            }
+        }
+    }
+
+    /// The KEM's shared secret of one message. An error of the caller's key goes on
+    /// as the source of the one that comes back.
+    pub(super) async fn shared(&self, enc: &[u8]) -> Sealed<Private<32>> {
+        match self {
+            Self::Seed(private) => private.decapsulate(enc).map_err(unopened),
             Self::External(key) => {
                 let given = key.decapsulate(enc).await;
-                Private::new(given.map_err(SealedBatchError::result_key)?)
+                Ok(Private::new(given.map_err(SealedBatchError::result_key)?))
             }
-        };
-        open_shared(&shared, info, &[], ciphertext).map_err(unopened)
+        }
     }
+}
+
+/// Opens one single-shot message with empty additional data.
+pub(super) fn open_message(
+    shared: &Private<32>,
+    info: &[u8],
+    ciphertext: &[u8],
+) -> Sealed<Vec<u8>> {
+    open_shared(shared, info, &[], ciphertext).map_err(unopened)
+}
+
+fn unopened(_: Refused) -> SealedBatchError {
+    SealedBatchError::format("hpke_open", "")
+}
+
+/// The suite that a key of the caller's names.
+pub(super) fn suite_of(key: &dyn ExternalResultKey) -> Sealed<Suite> {
+    Suite::named(key.suite()).ok_or_else(|| {
+        SealedBatchError::format(
+            "invalid_value",
+            "the result key's suite is not one of sealed batches",
+        )
+    })
 }

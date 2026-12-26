@@ -350,6 +350,49 @@ impl SealedBatchError {
         error
     }
 
+    /// A batch that could not be read, or that has no results yet.
+    pub(super) fn read(
+        outcome: SealedBatchOutcome,
+        reason: impl Into<Cow<'static, str>>,
+        message: impl Into<String>,
+        status_code: Option<u16>,
+    ) -> Self {
+        let mut error = Self::new(SealedBatchErrorKind::Read, reason, message);
+        error.details.outcome = Some(outcome);
+        error.details.status_code = status_code;
+        error
+    }
+
+    /// Whether the job file holds the epoch's signed receipt.
+    pub(super) fn with_proof(mut self, proven: bool) -> Self {
+        self.details.proof_of_acceptance = proven;
+        self
+    }
+
+    /// Adds what is known of the batch that the job replaces. `state` is what the
+    /// job file says of the job itself.
+    pub(super) fn with_replaced(mut self, report: ReplacedBatch, state: &str) -> Self {
+        let (id, file) = (&report.batch_id, report.job_file.display());
+        let place = if report.job_file_found {
+            format!("its job file is {file}")
+        } else {
+            format!("its job file ({file}) cannot be found; it alone opens that batch's answers")
+        };
+        let found = if report.accepted {
+            format!(
+                "The batch this job replaces ({id}) was accepted after all, by something its \
+                 epoch signed; {place}. This job's own state is still {state}."
+            )
+        } else {
+            format!(
+                "Nothing that its epoch signed was found for the batch this job replaces ({id})."
+            )
+        };
+        self.message = format!("{} {found}", self.message);
+        self.details.replaced = Some(report);
+        self
+    }
+
     pub(super) fn with_path(mut self, path: &Path) -> Self {
         self.details.path = Some(path.to_owned());
         self

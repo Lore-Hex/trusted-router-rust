@@ -16,7 +16,7 @@ use super::objects::{
     refusal_from_answer, seal_from_batch_object, DetailPlaintext, SealedDetail, SignedRefusal,
     MAX_CREATE_REPLY, MAX_HANDED_ON, MAX_REJECTED_ANSWER,
 };
-use super::recipient::Opener;
+use super::recipient::{open_message, Opener};
 use super::results::BatchView;
 use ed25519_dalek::{Signature, VerifyingKey};
 
@@ -123,7 +123,8 @@ pub(super) fn verify_detail(view: &BatchView, detail: SealedDetail) -> Sealed<Si
 impl SignedDetail {
     pub(super) async fn open(&self, view: &BatchView, opener: &Opener) -> Sealed<DetailPlaintext> {
         let info = create_error_info(&view.batch_id, &view.header_hash);
-        let plaintext = opener.open(&self.0.enc, &info, &self.0.ciphertext).await;
+        let shared = opener.shared(&self.0.enc).await;
+        let plaintext = shared.and_then(|shared| open_message(&shared, &info, &self.0.ciphertext));
         let plaintext = plaintext.map_err(|error| {
             if error.is_format() {
                 SealedBatchError::format("detail_open", "the detail does not open")

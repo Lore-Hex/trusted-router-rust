@@ -3,7 +3,7 @@
 
 use super::files::{job_file, place, said, Folder};
 use super::support::{
-    b64, list, now, number, text, to_b64, unhex32, vectors, KeyStore, Seen, XWING,
+    b64, list, number, opens, text, to_b64, unhex32, vectors, KeyStore, Seen, XWING,
 };
 use crate::batches::error::{SealedBatchError, SealedBatchErrorKind};
 use crate::batches::files::{taken, FileInfo, Step};
@@ -91,7 +91,7 @@ fn every_shared_job_file_is_read_or_refused_as_it_says() {
         };
         assert_eq!(*encode_job_file(&job), *written, "{name}");
         assert!(job_file_bytes(&job).unwrap() == encode_job_file(&job));
-        opens(&case, &job, name);
+        answer_opens(&case, &job, name);
     }
     assert_eq!(unavailable, 5);
     seen.is_whole("job-file.json");
@@ -99,7 +99,7 @@ fn every_shared_job_file_is_read_or_refused_as_it_says() {
 
 /// The answer beside a job file opens with what the file holds, or with the key
 /// that it names.
-fn opens(case: &Value, job: &JobFile, name: &str) {
+fn answer_opens(case: &Value, job: &JobFile, name: &str) {
     let Some(answer) = case.get("answer").filter(|_| name.starts_with("x25519")) else {
         return;
     };
@@ -123,7 +123,7 @@ fn opens(case: &Value, job: &JobFile, name: &str) {
         run: text(&returned["run"]),
     });
     let (enc, ciphertext) = (b64(&returned["enc"]), b64(&returned["ciphertext"]));
-    let opened = now(opener.open(&enc, &info, &ciphertext)).unwrap();
+    let opened = opens(&opener, &enc, &info, &ciphertext).unwrap();
     assert_eq!(opened, text(&answer["plaintext"]).as_bytes(), "{name}");
 }
 

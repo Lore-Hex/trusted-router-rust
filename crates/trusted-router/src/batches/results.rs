@@ -9,8 +9,9 @@ use super::frame::{
     answer_info, answer_message, batch_id, check_hex, hex, is_pool_batch, sha256, summary_message,
     Header, Place,
 };
+use super::hpke::Private;
 use super::objects::{kept_runs, read_one_spelling, FinalSummary, ReturnedAnswer, SealedBatchEnd};
-use super::recipient::Opener;
+use super::recipient::{open_message, Opener};
 use super::reply::epoch_signed;
 
 /// One batch as the client holds it.
@@ -184,21 +185,29 @@ pub(super) fn check_answers(
     Ok((summary, answers))
 }
 
-/// Check 4.
-pub(super) async fn open_answer(
+/// Check 4, whose first half may have to wait for a key that is kept elsewhere:
+/// the shared secret of one answer.
+pub(super) async fn answer_shared(answer: &ReturnedAnswer, opener: &Opener) -> Sealed<Private<32>> {
+    let shared = opener.shared(&answer.enc).await;
+    shared.map_err(|error| unopened(error, answer))
+}
+
+/// The other half of check 4: the answer as it opens.
+pub(super) fn open_answer(
     answer: &ReturnedAnswer,
     view: &BatchView,
-    opener: &Opener,
+    shared: &Private<32>,
 ) -> Sealed<Vec<u8>> {
     let info = answer_info(view.place(answer));
-    let plaintext = opener.open(&answer.enc, &info, &answer.ciphertext).await;
-    plaintext.map_err(|error| {
-        if error.is_format() {
-            refused(4, "answer_open").at_index(answer.index)
-        } else {
-            error
-        }
-    })
+    open_message(shared, &info, &answer.ciphertext).map_err(|error| unopened(error, answer))
+}
+
+fn unopened(error: SealedBatchError, answer: &ReturnedAnswer) -> SealedBatchError {
+    if error.is_format() {
+        refused(4, "answer_open").at_index(answer.index)
+    } else {
+        error // of the caller's own key
+    }
 }
 
 /// One answer on its own, as evidence that the batch was accepted. Without a

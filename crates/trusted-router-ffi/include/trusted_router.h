@@ -28,7 +28,9 @@ typedef enum TrErrorCode {
   TR_ERROR_SERIALIZATION = 10,
   TR_ERROR_INVALID_CONFIGURATION = 11,
   TR_ERROR_ATTESTATION = 12,
-  TR_ERROR_OAUTH = 13
+  TR_ERROR_OAUTH = 13,
+  /* Reserved: this interface has no calls for batches. */
+  TR_ERROR_SEALED_BATCH = 14
 } TrErrorCode;
 
 /* Strings in a TrResult are owned by the SDK. Release the result exactly once

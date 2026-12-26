@@ -2,9 +2,11 @@
 //! (`sealed-batches.source.json` names the commit and each file's SHA-256), and
 //! the inventory of the cases that a test runs.
 
+use crate::batches::error::SealedBatchError;
 use crate::batches::hpke::PrivateHalf;
-use crate::batches::recipient::{DecapsulateFuture, ExternalResultKey, Opener};
-use crate::batches::results::BatchView;
+use crate::batches::objects::ReturnedAnswer;
+use crate::batches::recipient::{open_message, DecapsulateFuture, ExternalResultKey, Opener};
+use crate::batches::results::{answer_shared, open_answer, BatchView};
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
 use futures_util::FutureExt as _;
@@ -114,6 +116,25 @@ pub(super) fn opener_of(result_key: &Value) -> Option<Opener> {
     })
 }
 
+/// Opens one message with a key that has nothing to wait for.
+pub(super) fn opens(
+    opener: &Opener,
+    enc: &[u8],
+    info: &[u8],
+    ciphertext: &[u8],
+) -> Result<Vec<u8>, SealedBatchError> {
+    open_message(&now(opener.shared(enc))?, info, ciphertext)
+}
+
+/// Check 4 of one answer, with such a key.
+pub(super) fn answer_opens(
+    answer: &ReturnedAnswer,
+    view: &BatchView,
+    opener: &Opener,
+) -> Result<Vec<u8>, SealedBatchError> {
+    open_answer(answer, view, &now(answer_shared(answer, opener))?)
+}
+
 /// A result key that is kept elsewhere.
 pub(super) struct KeyStore {
     pub(super) suite: &'static str,
@@ -129,6 +150,16 @@ impl KeyStore {
             public: private.public().to_vec(),
             name: "unit".to_owned(),
             private: Some(private),
+        }
+    }
+
+    /// A key of the suite that this library cannot use.
+    pub(super) fn of_xwing() -> Self {
+        Self {
+            suite: XWING,
+            public: vec![0; 1216],
+            name: "unit".to_owned(),
+            private: None,
         }
     }
 

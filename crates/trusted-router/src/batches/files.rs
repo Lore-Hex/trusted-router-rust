@@ -455,15 +455,21 @@ fn put_back(temporary: &Path, moved: &Metadata, file: &Path) -> io::Result<()> {
 /// back. This counts on other writers leaving private temporary files alone.
 pub(super) fn remove_checked_file(file: &Path, checked: &FileInfo) -> Sealed<()> {
     let refused = |error| SealedBatchError::system("the stored body", error).with_path(file);
-    if FileInfo::at(file).map_err(refused)? != *checked {
-        return Ok(());
+    match FileInfo::at(file) {
+        Ok(info) if info == *checked => (),
+        Ok(_) => return Ok(()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(refused(error)),
     }
     let temporary = temporary_name(file)?;
     create_private(&temporary).map_err(refused)?;
-    rename(file, &temporary).map_err(|error| {
+    if let Err(error) = rename(file, &temporary) {
         remove_quietly(&temporary);
-        refused(error)
-    })?;
+        return match error.kind() {
+            io::ErrorKind::NotFound => Ok(()), // it went meanwhile
+            _ => Err(refused(error)),
+        };
+    }
     let moved = fs::symlink_metadata(&temporary).map_err(refused)?;
     if FileInfo::of(&moved) != *checked && put_back(&temporary, &moved, file).is_err() {
         let message = format!(
