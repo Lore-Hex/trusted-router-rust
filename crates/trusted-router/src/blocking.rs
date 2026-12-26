@@ -332,8 +332,8 @@ impl<'client> BlockingSealedBatchJob<'client> {
     }
 }
 
-/// The opened answers of a sealed batch, in request order. After an error there are
-/// none.
+/// The opened answers of a sealed batch, in request order. After an error there are no
+/// more.
 pub struct BlockingSealedBatchResults<'client> {
     results: SealedBatchResultStream,
     runtime: &'client Runtime,

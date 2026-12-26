@@ -35,7 +35,9 @@ pub trait ExternalResultKey: Send + Sync {
     fn name(&self) -> &str;
 
     /// The KEM's shared secret for an encapsulation to this key: `Decap` of RFC
-    /// 9180's DHKEM(X25519, HKDF-SHA256).
+    /// 9180's DHKEM(X25519, HKDF-SHA256). An error that this gives is handed on unchanged,
+    /// as the source of one of the kind
+    /// [`SealedBatchErrorKind::ResultKey`](crate::SealedBatchErrorKind::ResultKey).
     fn decapsulate<'a>(&'a self, enc: &'a [u8]) -> DecapsulateFuture<'a>;
 }
 

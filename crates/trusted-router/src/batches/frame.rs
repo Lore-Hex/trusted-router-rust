@@ -299,7 +299,7 @@ impl PoolAsSent {
 // --- the header and the ids -------------------------------------------------------
 
 /// The header of a sealed batch, which is the `info` of the create's HPKE context.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub(super) struct Header {
     pub(super) suite: Suite,
     pub(super) key_id: String,

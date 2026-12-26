@@ -9,8 +9,9 @@ use super::gateway::{
 };
 use super::holder::{bytes_of, edited, image, random, signing_key, Holder, NOW};
 use super::hosts::{Update, AUTHORITY};
+use super::hpke::times_begun;
 use super::reads::refused;
-use super::support::{b64, number, text, KeyStore};
+use super::support::{b64, number, text, GivesError, KeyStore};
 use crate::batches::call::Reply;
 use crate::batches::custody::{Pair, HOSTS};
 use crate::batches::error::{SealedBatchError, SealedBatchErrorKind, SealedBatchOutcome};
@@ -461,6 +462,35 @@ async fn when_the_evidence_has_gone_stale_at_the_decision_the_key_is_checked_onc
     assert_eq!(error.step(), Some(2));
     assert_eq!(world.gateway().kinds(), ["key", "key"]);
     nothing_made(&world, "stale twice");
+}
+
+/// The clock is read for the check, and right before and right after the encapsulation:
+/// evidence that has expired by then gives no sender, or one that seals nothing.
+#[tokio::test]
+async fn the_encapsulation_is_made_between_two_looks_at_the_evidence() {
+    const LATE: u64 = NOW + 3000;
+    for (readings, senders, is_taken) in [
+        (vec![NOW, NOW, NOW], 1, true),
+        (vec![NOW, NOW, LATE, NOW, NOW, NOW], 2, true),
+        (vec![NOW, LATE, NOW, NOW, NOW], 1, true),
+        (vec![NOW, LATE, NOW, LATE], 0, false),
+        (vec![NOW, NOW, LATE, NOW, NOW, LATE], 2, false),
+    ] {
+        let world = World::new();
+        world.gateway().readings.extend(&readings);
+        let result = create(&world).await;
+        let key = world.gateway().epoch().recipient.public();
+        assert_eq!(times_begun(&key), senders, "{readings:?}");
+        assert!(world.gateway().readings.is_empty(), "{readings:?}");
+        if is_taken {
+            assert_eq!(state(&result.unwrap()).await, SealedBatchState::Accepted);
+            accepted(&world);
+            continue;
+        }
+        let error = no(result, SealedBatchErrorKind::SealingKey, "token_expired");
+        assert_eq!(error.step(), Some(2));
+        nothing_made(&world, "stale twice");
+    }
 }
 
 #[tokio::test]
@@ -1186,9 +1216,10 @@ async fn after_an_answer_that_settles_nothing_the_same_bytes_are_sent_again() {
 #[tokio::test]
 async fn a_create_that_ends_without_a_settled_answer_may_exist_and_both_files_stay() {
     let may_exist = "no further attempt fits in the time allowed. The batch may exist and may be \
-                     running. The job file is kept as it is with the stored body: create it again \
-                     from the job file (the same bytes), refresh it, or seal the requests again with \
-                     `replaces` (then a second batch may run and be charged beside the first).";
+                     running. The library removes neither the job file nor the stored body: create \
+                     it again from the job file (the same bytes), refresh it, or seal the requests \
+                     again with `replaces` (then a second batch may run and be charged beside the \
+                     first).";
     for (name, answer, reason, status, part) in UNCERTAIN {
         let world = World::new();
         world.gateway().stores(answer);
@@ -2070,6 +2101,43 @@ async fn a_batch_sealed_again_names_the_one_that_it_replaces() {
     );
 }
 
+/// It has its history from the last reading of its file, as a job that is opened has it.
+#[tokio::test]
+async fn the_job_that_a_create_gives_knows_of_a_replaced_batch_what_its_file_says_last() {
+    for is_new in [true, false] {
+        let world = unsettled().await;
+        let second = world.folder.file(SECOND);
+        if !is_new {
+            world.gateway().creates(|_| lost());
+            let once = replacing(&world).timeout(Duration::ZERO);
+            let result = world.client().create(once).await;
+            ended(result, SealedBatchOutcome::Uncertain, "no_answer", None, "");
+        }
+        // The job file says `accepted` by then, and the body is about to go.
+        let (file, body) = (second.clone(), world.folder.file("second.sealed.body"));
+        world.folder.meanwhile(move |step, moved| {
+            if step == Step::Rename && moved == body {
+                let mut job: Value = serde_json::from_slice(&fs::read(&file)?).unwrap();
+                assert_eq!(job["state"], "accepted");
+                assert!(job.as_object_mut().unwrap().remove("replaces").is_some());
+                fs::write(&file, in_order(&job))?;
+            }
+            Ok(())
+        });
+        let client = world.client();
+        let job = if is_new {
+            client.create(replacing(&world)).await
+        } else {
+            client.create(StoredSealedBatch::new(&second)).await
+        };
+        let job = job.unwrap();
+        assert_eq!(world.stored(SECOND).get("replaces"), None);
+        world.gateway().asked.clear();
+        assert_eq!(job.refresh().await.unwrap().replaced, None);
+        assert_eq!(world.gateway().kinds(), ["read"]);
+    }
+}
+
 #[tokio::test]
 async fn only_a_job_that_is_not_known_to_be_accepted_can_be_replaced() {
     let world = World::new();
@@ -2174,6 +2242,17 @@ async fn a_result_key_that_no_batch_can_be_sealed_to_is_refused_before_anything_
         no(world.client().create(batch).await, kind, reason);
         assert_eq!(world.gateway().asked, [], "{reason}");
         nothing_made(&world, reason);
+    }
+}
+
+#[tokio::test]
+async fn an_error_of_this_library_that_the_outside_key_gives_a_create_is_handed_on_unchanged() {
+    for key in GivesError::of_this_library(key_store) {
+        let world = World::new();
+        world.gateway().stores(|batch| batch.rejected(DETAIL));
+        let batch = batch(&world).result_key(Arc::new(key));
+        GivesError::ended(&refused(world.client().create(batch).await));
+        both_stay(&world);
     }
 }
 

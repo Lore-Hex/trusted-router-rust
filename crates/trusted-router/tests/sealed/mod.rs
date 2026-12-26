@@ -12,13 +12,14 @@ mod formats;
 mod gateway;
 mod holder;
 mod hosts;
-mod hpke;
+pub(super) mod hpke;
 mod job;
 mod json;
 mod live;
 mod pool;
 mod reads;
 mod server;
+mod shown;
 #[cfg(feature = "sealed-batches")]
 mod sigstore;
 mod support;

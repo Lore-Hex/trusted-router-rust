@@ -214,8 +214,8 @@ impl NewSealedBatch {
     }
 
     /// The time, from the first send of the body, within which it may be sent again: 300
-    /// seconds unless you give one. The first send is always made, and one under way is not
-    /// cut short.
+    /// seconds unless you give one. It stops neither the first send nor one that is under
+    /// way.
     pub fn timeout(mut self, timeout: Duration) -> Self {
         self.timeout = timeout;
         self
@@ -236,8 +236,8 @@ impl fmt::Debug for NewSealedBatch {
     }
 }
 
-/// A create whose outcome is not known, for [`Batches::create`] to send again: its job
-/// file alone names it.
+/// A create whose outcome is not known, for [`Batches::create`] to go on with. Its job file
+/// names it.
 #[derive(Clone)]
 pub struct StoredSealedBatch {
     job_file: PathBuf,
@@ -392,9 +392,12 @@ impl fmt::Debug for UnsealedBatch {
 /// **The job file is the job.** A create writes it, and the sealed body beside it,
 /// before it sends the batch. For a result key that the library made it holds the
 /// key's private seed in the clear: whoever has the file can read the answers, and
-/// without it nobody can. On Linux and macOS both files are readable by their owner
-/// only. Windows does not keep that mode, so keep them there in a folder that only
-/// you can read. Let one program at a time work on a job file: nothing locks it.
+/// without it nobody can. On Linux and macOS the library makes both files with mode
+/// 0600, for their owner alone. Windows does not keep that mode, so keep them there in
+/// a folder that only you can read. A call or a process that is broken off can leave a
+/// temporary file beside the two, whose name begins with a dot and ends with `.tmp`: it
+/// can hold all that the job file holds, the seed too. Let one program at a time work
+/// on a job file: nothing locks it.
 ///
 /// Save finished results before the time for reading ends: it is 28 days from the
 /// signed summary's `ended_at`, or 25 for a Pool order.
@@ -432,19 +435,24 @@ impl Batches {
     /// the sealing key and checks it, seals, writes the job file and the sealed body beside
     /// it (its name with `.body`), sends the create, checks the signed receipt, marks the
     /// job file accepted and removes the stored body. If a check of the key fails (the kind
-    /// [`SealedBatchErrorKind::SealingKey`]), nothing is sealed, no batch is sent, and no
-    /// file is left.
+    /// [`SealedBatchErrorKind::SealingKey`]), nothing is sealed, neither file is published,
+    /// and no batch is sent. An empty file under a private name can stay when it cannot be
+    /// removed.
     ///
     /// This needs the crate's feature `sealed-batches`, which brings the packages that check
     /// the Sigstore signature of the custody list. Without it the call ends before anything
     /// is fetched or written, with the reason `sigstore_missing`.
     ///
-    /// A create whose outcome is not known is sent again, the same bytes, while its
-    /// `timeout` allows. After that the error's outcome is
-    /// [`SealedBatchOutcome::Uncertain`]: the batch may exist, and both files stay.
+    /// While the outcome of a create is not known, the library can send the same bytes again
+    /// within its `timeout` (the guide in the repository says after which answers). If the
+    /// outcome stays unknown, the error's outcome is [`SealedBatchOutcome::Uncertain`]: the
+    /// batch may exist, and the library removes neither file. An error of the kind
+    /// [`SealedBatchErrorKind::JobFile`] or [`SealedBatchErrorKind::System`] can come after
+    /// the send too, and then the batch may exist as well.
     ///
     /// **A [`StoredSealedBatch`]** sends the stored body of such a create again, with no new
-    /// look at the sealing key. A job that is accepted already is given as it is.
+    /// look at the sealing key. If that body is gone, the library looks for the batch by its
+    /// id. A job that is accepted already is given as it is.
     ///
     /// **[`NewSealedBatch::pool`]** makes the batch an order in the Pool, with a grade as
     /// its model (`professional`, say). For now a sealed order takes a `finish_within` from
@@ -459,11 +467,10 @@ impl Batches {
     /// place the order is over (one hour from the create, or `finish_within` if that is
     /// shorter), the job ends as `expired`. Neither costs anything.
     ///
-    /// **Dropping the call** ends it, and nothing more is sent for it. What it has begun to
-    /// do with the files is still done to its end. So there is either no file or both, and
-    /// then a create from the job file goes on with the job, whose body may have gone out
-    /// already. An acceptance that was being saved is saved, and then the stored body is
-    /// gone.
+    /// **Dropping the call** ends it, and the library starts no further request for it. What
+    /// it has begun to do with the files is still carried on. If there is a job file
+    /// afterwards, a create from it goes on with the job, whose body may have gone out
+    /// already.
     ///
     /// The batch belongs to the client's API key: a client with another one cannot read it.
     pub async fn create(&self, batch: impl Into<SealedBatchCreate>) -> Result<SealedBatchJob> {
@@ -555,8 +562,9 @@ impl Batches {
 
     /// Makes an unsealed batch: no job file and no seal. Gives the batch object.
     ///
-    /// The library sends the create once. One that ends without an answer is not sent again,
-    /// since the gateway may have taken it.
+    /// The library sends the create once, whatever the answer. An error after that does not
+    /// show that there is no batch: the gateway may have taken this one, and another create
+    /// can then run and be charged beside it.
     ///
     /// The call goes through the client like any other, not over the connections that sealed
     /// batches have. An HTTP client that you gave it
@@ -626,9 +634,9 @@ async fn old_place(given: PathBuf) -> Sealed<JobPlace> {
 
 /// A sealed batch, by its job file.
 ///
-/// Its clones are one job. A call that is dropped before it is done sends nothing
-/// more. What it has begun to save in the job file is saved, and the file is as good as
-/// it was: go on with another call, or open it again.
+/// Its clones are one job. A call that is dropped before it is done starts no further
+/// request. What it has begun to save in the job file is still carried on. Go on with
+/// another call, or open the file again.
 #[derive(Clone)]
 pub struct SealedBatchJob {
     job: Arc<Job>,
@@ -677,8 +685,7 @@ impl SealedBatchJob {
 
     /// Sets the time within which [`SealedBatchJob::refresh`] and
     /// [`SealedBatchJob::results`] may start another request, 60 seconds unless you
-    /// give one. The first request is always made, and one under way is not cut
-    /// short.
+    /// give one. It stops neither the first request nor one that is under way.
     pub fn with_read_timeout(mut self, timeout: Duration) -> Self {
         self.read_timeout = timeout;
         self
@@ -702,9 +709,9 @@ impl SealedBatchJob {
     /// job that ended as `expired` or `failed` is given like one that `completed`:
     /// what became of each request is in its answer. Between reads the call pauses
     /// as the server suggests, for at most 60 seconds at a time. For a job made with
-    /// `replaces`, each read is followed by one of the batch that it replaces.
+    /// `replaces`, it also reads the batch that this one replaces.
     ///
-    /// No read starts once `timeout` is over, apart from the first. When that comes
+    /// `timeout` stops neither the first read nor one that is under way. When it is over
     /// before the job's end, call this again on the same job. A Pool order runs for
     /// at most its `finish_within` and 25 hours, counted from the create. The
     /// summary normally comes right after the order's end, and later if the gateway
@@ -716,10 +723,12 @@ impl SealedBatchJob {
 
     /// Every answer of the finished job, in request order, each verified and opened.
     ///
-    /// Nothing is given before the signed summary and the whole set of answers have
+    /// No answer is given before the signed summary and the whole set of answers have
     /// passed their checks. An answer that then does not open ends the stream with
-    /// an error of the kind [`SealedBatchErrorKind::Check`] (check 4). Answers are
-    /// opened one at a time, as you take them.
+    /// an error of the kind [`SealedBatchErrorKind::Check`] (check 4). An error of a
+    /// result key that is kept elsewhere ends it with one of the kind
+    /// [`SealedBatchErrorKind::ResultKey`]. Answers are opened one at a time, as you
+    /// take them.
     pub fn results(&self) -> SealedBatchResultStream {
         if let Err(error) = self.job.usable() {
             return Box::pin(stream::once(ready(Err(error))));

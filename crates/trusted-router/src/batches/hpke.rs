@@ -208,6 +208,8 @@ pub(super) struct Sender {
 impl Sender {
     /// Encapsulates to the recipient with fresh randomness.
     pub(super) fn begin(recipient: &[u8], info: &[u8]) -> Result<Self, Refused> {
+        #[cfg(test)]
+        super::tests::hpke::begun(recipient);
         let randomness = Private::random()?;
         Self::from_randomness(&randomness, recipient, info)
     }

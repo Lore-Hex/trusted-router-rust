@@ -7,17 +7,19 @@ use crate::batches::hpke::PrivateHalf;
 use crate::batches::objects::ReturnedAnswer;
 use crate::batches::recipient::{open_message, DecapsulateFuture, ExternalResultKey, Opener};
 use crate::batches::results::{answer_shared, open_answer, BatchView};
+use crate::Error;
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
 use futures_util::FutureExt as _;
 use serde_json::Value;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
-use std::error::Error as _;
+use std::error::Error as StdError;
 use std::fs;
 use std::future::Future;
 use std::ops::Deref;
 use std::path::PathBuf;
+use std::sync::Mutex;
 
 pub(super) const X25519: &str = "x25519-hkdf-sha256-aes-256-gcm";
 pub(super) const XWING: &str = "xwing-hkdf-sha256-aes-256-gcm";
@@ -206,6 +208,57 @@ impl ExternalResultKey for KeyStore {
     }
 }
 
+/// A result key that is kept elsewhere and gives this error, once.
+pub(super) struct GivesError {
+    key: KeyStore,
+    error: Mutex<Option<Box<dyn StdError + Send + Sync>>>,
+}
+
+impl GivesError {
+    /// The errors that it gives are of this library: a store can have one from a call of
+    /// its own, as that call gave it or as what is in that.
+    pub(super) fn of_this_library(key: impl Fn() -> KeyStore) -> [Self; 2] {
+        let ours = || SealedBatchError::format("invalid_request", "of another batch");
+        let errors: [Box<dyn StdError + Send + Sync>; 2] =
+            [Box::new(Error::from(ours())), Box::new(ours())];
+        errors.map(|error| Self {
+            key: key(),
+            error: Mutex::new(Some(error)),
+        })
+    }
+
+    /// Whether the call ended with that error, unchanged, as the source of its own.
+    pub(super) fn ended(error: &SealedBatchError) {
+        let named = (error.kind(), error.reason(), error.check(), error.outcome());
+        let kind = SealedBatchErrorKind::ResultKey;
+        assert_eq!(named, (kind, "result_key_failed", None, None), "{error}");
+        let source = error.source().unwrap();
+        let ours = match source.downcast_ref::<Error>() {
+            Some(whole) => whole.sealed_batch_error(),
+            None => source.downcast_ref::<SealedBatchError>(),
+        };
+        let ours = ours.unwrap();
+        assert_eq!(ours.kind(), SealedBatchErrorKind::Format);
+        assert_eq!(ours.to_string(), "invalid_request: of another batch");
+    }
+}
+
+impl ExternalResultKey for GivesError {
+    fn suite(&self) -> &str {
+        self.key.suite()
+    }
+    fn public_key(&self) -> &[u8] {
+        self.key.public_key()
+    }
+    fn name(&self) -> &str {
+        self.key.name()
+    }
+    fn decapsulate<'a>(&'a self, _: &'a [u8]) -> DecapsulateFuture<'a> {
+        let error = self.error.lock().unwrap().take();
+        Box::pin(async { Err(error.unwrap()) })
+    }
+}
+
 /// Numbers that look random and are the same in every run.
 pub(super) struct Numbers(pub(super) u32);
 
@@ -222,8 +275,17 @@ impl Numbers {
 
 // --- the inventory ---------------------------------------------------------------
 
-/// Which case it is: its place and its name, or its member's name.
+/// Which case it is: its place and its name, or its member's name. There is one for each
+/// entry of the list or the object as the file has it.
 fn case_ids(cases: &Value) -> Vec<String> {
+    let ids = named_cases(cases);
+    let raw = cases.as_array().map(Vec::len);
+    let raw = raw.or_else(|| cases.as_object().map(serde_json::Map::len));
+    assert_eq!(Some(ids.len()), raw, "a case without a name");
+    ids
+}
+
+fn named_cases(cases: &Value) -> Vec<String> {
     let name = |entry: &Value| {
         ["name", "variant", "object", "mode"]
             .iter()

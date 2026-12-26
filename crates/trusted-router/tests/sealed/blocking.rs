@@ -96,7 +96,8 @@ fn a_blocking_handle_shows_no_key_no_seed_and_nothing_of_an_answer() {
     let job = batches.open(world.file()).unwrap();
     let mut results = job.results();
     let result = results.next().unwrap().unwrap();
-    let shown = format!("{batches:?} {job:?} {results:?} {result:?}");
+    let handles = format!("{client:?} {batches:?} {job:?} {results:?} {result:?}");
+    let shown = format!("{handles} {client:#?} {batches:#?} {job:#?} {results:#?} {result:#?}");
     let file: Value = serde_json::from_str(&world.folder.text("orders.sealed.json")).unwrap();
     let echo = result.response["body"]["echo"].to_string();
     let custom_id = result.custom_id.unwrap();

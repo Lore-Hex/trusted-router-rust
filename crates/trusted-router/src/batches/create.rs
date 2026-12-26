@@ -323,8 +323,8 @@ fn may_be_stale(error: &SealedBatchError) -> bool {
     error.kind() == SealedBatchErrorKind::SealingKey && error.reason() != "custody_list_conflict"
 }
 
-/// No batch is sent while a crash could still take the job's files away: the job file
-/// alone opens what comes back. `failure` is what syncing their folder gave.
+/// No batch is sent while a crash could still take the job's files away: without the job
+/// file nothing of what comes back opens. `failure` is what syncing their folder gave.
 fn require_synced(failure: Option<io::Error>, place: &JobPlace, sent: &str) -> Sealed<()> {
     let Some(failure) = failure else {
         return Ok(());
@@ -369,7 +369,7 @@ impl Prepared {
     /// more. Gives the job, and the body as it is stored.
     ///
     /// `call` is there as long as somebody waits for this. Without it neither file gets
-    /// its name. Once the first has it the second follows in any case, and the two are a
+    /// its name. Once the first has it, the second is written all the same: the two are a
     /// job that a later create can send.
     pub(super) fn written(
         self,
@@ -743,9 +743,9 @@ fn bad_request(
 
 /// What can be done after a create whose outcome is not known.
 const MAY_EXIST: &str =
-    "The batch may exist and may be running. The job file is kept as it is with the stored body: \
-     create it again from the job file (the same bytes), refresh it, or seal the requests again with \
-     `replaces` (then a second batch may run and be charged beside the first).";
+    "The batch may exist and may be running. The library removes neither the job file nor the \
+     stored body: create it again from the job file (the same bytes), refresh it, or seal the \
+     requests again with `replaces` (then a second batch may run and be charged beside the first).";
 
 /// After these the same bytes may go through later, once their cause is put right: a key,
 /// an access, a route, or a size limit on the way.

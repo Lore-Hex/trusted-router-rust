@@ -67,7 +67,7 @@ impl fmt::Display for SealedBatchState {
 }
 
 /// The state of a job with what each state holds.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub(super) enum Stage {
     /// The name of the stored body.
     Sealed { body: String },

@@ -5,6 +5,21 @@ use crate::batches::hpke::{
     check_public, message_nonce, open_shared, PrivateHalf, Refused, Schedule, Sender,
 };
 use ring::hmac;
+use std::sync::Mutex;
+
+/// The keys that senders were made for, one entry for each sender.
+static BEGUN: Mutex<Vec<Vec<u8>>> = Mutex::new(Vec::new());
+
+/// Where the library says that it makes a sender for this key.
+pub(in crate::batches) fn begun(recipient: &[u8]) {
+    BEGUN.lock().unwrap().push(recipient.to_vec());
+}
+
+/// How many senders were made for this key, which no other test may have.
+pub(super) fn times_begun(recipient: &[u8]) -> usize {
+    let begun = BEGUN.lock().unwrap();
+    begun.iter().filter(|key| *key == recipient).count()
+}
 
 fn open(
     private: &PrivateHalf,

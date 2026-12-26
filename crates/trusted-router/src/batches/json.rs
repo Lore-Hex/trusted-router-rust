@@ -157,12 +157,19 @@ impl<'a> Json<'a> {
         Some(whole)
     }
 
-    /// A number that is spelled as an integer and is at most 2^53.
+    /// A number that is spelled as an integer and is at most 2^53. One below every `i64`,
+    /// which binary64 still has, is given as the lowest: no value of these formats is
+    /// negative.
     pub(super) fn integer(&self) -> Option<i64> {
-        match self {
-            Self::Number(spelled) => spelled.parse().ok().filter(|value| *value <= 1 << 53),
-            _ => None,
+        let Self::Number(spelled) = self else {
+            return None;
+        };
+        if let Ok(value) = spelled.parse::<i64>() {
+            return Some(value).filter(|value| *value <= 1 << 53);
         }
+        let digits = spelled.strip_prefix('-')?;
+        let is_integer = digits.bytes().all(|byte| byte.is_ascii_digit());
+        (is_integer && spelled.parse().is_ok_and(f64::is_finite)).then_some(i64::MIN)
     }
 
     /// The value as a caller gets it. Of a member given twice the last counts.

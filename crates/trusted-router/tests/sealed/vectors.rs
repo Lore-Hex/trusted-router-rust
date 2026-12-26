@@ -333,7 +333,7 @@ mod run {
             assert_eq!(body.requests, sealed);
             let seal: SealBlock =
                 read_one_spelling(text(&case["seal_block_json"]).as_bytes()).unwrap();
-            assert_eq!(body.seal, seal);
+            assert!(body.seal == seal);
             assert_eq!(seal.enc, enc);
             let described = Header {
                 suite: seal.suite,
@@ -347,7 +347,7 @@ mod run {
                 result_public: seal.result_public,
                 pool: body.pool.map(|pool| pool.terms().unwrap()),
             };
-            assert_eq!(described, header);
+            assert!(described == header);
             case.done();
         }
     }
@@ -819,11 +819,10 @@ mod run {
                 .map(|answer| read_one_spelling(text(&answer["returned_json"]).as_bytes()).unwrap())
                 .collect();
             for name in ["read_response_json", "read_response_out_of_order_json"] {
-                let read = read_and_check(text(&case[name]).as_bytes(), &view).unwrap();
-                assert_eq!(
-                    read,
-                    (text(&case["summary"]["json"]).to_owned(), expected.clone())
-                );
+                let read = read_and_check(text(&case[name]).as_bytes(), &view);
+                let (summary, answers) = read.unwrap();
+                assert_eq!(summary, text(&case["summary"]["json"]));
+                assert!(answers == expected, "{name}");
             }
             for entry in list(&case["reads_with_a_member_given_twice"]) {
                 let read = verdict(read_and_check(text(&entry["json"]).as_bytes(), &view));

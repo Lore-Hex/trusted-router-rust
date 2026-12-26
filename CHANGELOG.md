@@ -9,8 +9,8 @@
   `results` and `verify`. Sealed batches are end-to-end encrypted. The library checks
   the gateway's sealing key, writes the job file and the sealed body, and only then
   sends the batch. It gives no answer before the signed summary and the whole set of
-  answers have passed their checks. Job files can be handed to the Python, JavaScript
-  and Go SDKs and taken from them.
+  answers have passed their checks. Job files with an X25519 result key can be handed to
+  the Python, JavaScript and Go SDKs and taken from them.
 - **Sealed Pool orders**: `NewSealedBatch::pool` with `BatchPoolTerms`.
 - **Unsealed batches**: `Batches::create_unsealed` and `Batches::retrieve_unsealed`.
 - `BlockingClient::batches` has the same calls, with an iterator of results.

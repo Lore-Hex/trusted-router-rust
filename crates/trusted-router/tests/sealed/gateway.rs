@@ -356,6 +356,8 @@ pub(super) struct Gateway {
     /// in each round for the check and for the final decision.
     checkers: usize,
     on_checker: BTreeMap<usize, OnChecker>,
+    /// What the next looks at the clock give. After them it is `unix`.
+    pub(super) readings: VecDeque<u64>,
     pub(super) unix: u64,
     pub(super) now: Duration,
     pub(super) pauses: Vec<Duration>,
@@ -378,6 +380,7 @@ impl Gateway {
             read_answers: VecDeque::new(),
             checkers: 0,
             on_checker: BTreeMap::new(),
+            readings: VecDeque::new(),
             unix: NOW,
             now: Duration::ZERO,
             pauses: Vec::new(),
@@ -575,7 +578,8 @@ impl Outside for Client {
     }
 
     fn clock(&self) -> u64 {
-        self.gateway.lock().unwrap().unix
+        let mut gateway = self.gateway.lock().unwrap();
+        gateway.readings.pop_front().unwrap_or(gateway.unix)
     }
 
     fn elapsed(&self) -> Duration {

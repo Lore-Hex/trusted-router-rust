@@ -289,7 +289,7 @@ pub(super) fn kept_items(items: &str) -> Sealed<Vec<(u64, u64)>> {
 // --- the objects ------------------------------------------------------------------------
 
 /// The `seal` block of a create.
-#[derive(PartialEq, Eq, Debug)]
+#[derive(PartialEq, Eq)]
 pub(super) struct SealBlock {
     pub(super) suite: Suite,
     pub(super) key_id: String,
@@ -464,7 +464,7 @@ impl OneSpelling for SealedDetail {
 }
 
 /// An answer as a read returns it, its members checked for their form.
-#[derive(PartialEq, Eq, Debug, Clone)]
+#[derive(PartialEq, Eq, Clone)]
 pub(super) struct ReturnedAnswer {
     pub(super) index: u64,
     pub(super) run: String,

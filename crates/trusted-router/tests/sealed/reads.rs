@@ -8,7 +8,7 @@ use super::gateway::{
 };
 use super::holder::{random, signing_key, NOW};
 use super::job::text_of;
-use super::support::{b64, list, text, to_b64, unhex32, vectors, KeyStore, XWING};
+use super::support::{b64, list, text, to_b64, unhex32, vectors, GivesError, KeyStore, XWING};
 use crate::batches::call::Waiting;
 use crate::batches::error::{
     ReplacedBatch, ReplacedEvidence, SealedBatchError, SealedBatchErrorKind, SealedBatchOutcome,
@@ -1049,6 +1049,25 @@ async fn an_error_of_the_key_that_is_kept_elsewhere_ends_the_results_as_its_sour
     assert_eq!(source.to_string(), "the key store is offline");
 }
 
+/// It says nothing about this batch, and is not taken for a check that failed.
+#[tokio::test]
+async fn an_error_of_this_library_that_the_outside_key_gives_is_handed_on_unchanged() {
+    let private = random();
+    let outside = || KeyStore::new(PrivateHalf::from_seed(&private));
+    for key in GivesError::of_this_library(outside) {
+        let known = outside();
+        let sealing = Sealing {
+            result_key: Some(&known),
+            ..Sealing::default()
+        };
+        let Given { world, batch, .. } = given(sealing).await;
+        batch.ends(true);
+        let client = world.client();
+        let job = client.open_with_result_key(world.file(), Arc::new(key));
+        GivesError::ended(&refused(all(&job.await.unwrap()).await));
+    }
+}
+
 /// A key that is kept elsewhere and does not answer the call of this number.
 struct OutOfReach {
     key: KeyStore,
@@ -1378,8 +1397,12 @@ async fn an_error_of_the_jobs_own_read_tells_what_was_found_of_the_batch_that_it
     assert_eq!(error.replaced(), Some(&made.report(receipt, true)));
     fs::remove_file(made.world.file()).unwrap();
     absent();
-    let part = "cannot be found; it alone opens";
-    no_read(made.job.refresh().await, not_found, "not_found", part);
+    let part = format!(
+        "; its job file ({}) cannot be found: to open that batch's answers, put the original job \
+         file back, and supply its result key if that was kept elsewhere. This job's own state",
+        made.world.file().display()
+    );
+    no_read(made.job.refresh().await, not_found, "not_found", &part);
     // So does an answer that cannot be read, and the end of the time to wait.
     made.world.gateway().reads(|_, _| reply(200, "no"));
     let error = refused(made.job.refresh().await);

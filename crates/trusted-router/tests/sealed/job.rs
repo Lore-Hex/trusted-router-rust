@@ -446,9 +446,33 @@ fn one_wrong_member_refuses_the_file() {
         );
         assert!(error.to_string().contains(words), "{name}: {error}");
     }
-    let raw = text_of("x25519_sealed").replacen("\"count\":3", "\"count\":3.0", 1);
-    let error = decode(raw).unwrap_err();
-    assert!(error.to_string().contains("whole number"), "{error}");
+}
+
+/// A count that is no whole number at most 2^53 is told from one that is another batch's,
+/// however far that is away.
+#[test]
+fn a_wrong_count_is_named_as_another_batchs_or_as_none() {
+    let beyond = format!("-1{}", "0".repeat(400));
+    for (spelled, reason) in [
+        ("3", ""),
+        ("4", "job_file_mismatch"),
+        ("0", "job_file_mismatch"),
+        ("-3", "job_file_mismatch"),
+        ("2147483648", "job_file_mismatch"),
+        ("9007199254740992", "job_file_mismatch"),
+        ("-9223372036854775809", "job_file_mismatch"),
+        ("9007199254740993", "job_file_invalid"),
+        ("3.0", "job_file_invalid"),
+        ("3e0", "job_file_invalid"),
+        (&beyond, "job_file_invalid"),
+    ] {
+        let given = format!("\"count\":{spelled}");
+        let raw = text_of("x25519_sealed").replacen("\"count\":3", &given, 1);
+        assert!(raw.contains(&given));
+        let found = decode(raw);
+        let found = found.map_err(|error| error.reason().to_owned());
+        assert_eq!(found.err().unwrap_or_default(), reason, "{spelled}");
+    }
 }
 
 #[test]
@@ -560,7 +584,7 @@ fn a_job_file_is_changed_whole_and_only_while_it_holds_its_own_job() {
     assert!(read_job_file(&place, Some(&id)).unwrap() == job);
 
     let (before, after) = update_job_file(&place, &id, |_| Some(ACCEPTED)).unwrap();
-    assert_eq!((before, &after.stage), (job.stage.clone(), &ACCEPTED));
+    assert!(before == job.stage && after.stage == ACCEPTED);
     assert!(read_job_file(&place, None).unwrap() == after);
     #[cfg(unix)]
     assert_eq!(super::files::mode_of(&file), 0o600);
@@ -705,7 +729,7 @@ fn changes_of_one_process_take_turns() {
                     (now.state() != SealedBatchState::Accepted).then_some(ACCEPTED)
                 });
                 let (before, after) = written.unwrap();
-                assert_eq!(after.stage, ACCEPTED);
+                assert!(after.stage == ACCEPTED);
                 changed.fetch_add(usize::from(before != ACCEPTED), Ordering::SeqCst);
             });
         }
@@ -749,7 +773,7 @@ fn a_read_waits_for_a_change_of_the_same_process_and_not_for_another_read() {
         let ended = read_elsewhere(&reader).recv_timeout(long);
         says.send(ended).unwrap();
     });
-    assert_eq!(read_job_file(&place, None).unwrap().stage, ACCEPTED);
+    assert!(read_job_file(&place, None).unwrap().stage == ACCEPTED);
     assert_eq!(said.try_recv().unwrap(), Ok(()));
 }
 

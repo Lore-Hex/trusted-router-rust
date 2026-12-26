@@ -25,8 +25,8 @@ pub enum SealedBatchErrorKind {
     /// This version of the library cannot do what a suite needs: today the
     /// X-Wing suite, which needs ML-KEM-768.
     SuiteUnavailable,
-    /// The sealing key could not be got or checked, so nothing was sealed or
-    /// sent. [`SealedBatchError::step`] is the step of the check that refused.
+    /// The sealing key could not be got or checked, so nothing was sealed and no batch
+    /// was sent. [`SealedBatchError::step`] is the step of the check that refused.
     SealingKey,
     /// A job file that is not in its form or does not hold together, or a file
     /// of the job that is not what it has to be.
@@ -42,7 +42,7 @@ pub enum SealedBatchErrorKind {
     /// [`SealedBatchError::outcome`] says which.
     Read,
     /// The result key that is kept elsewhere gave an error, which is the source
-    /// of this one, or it gave something else than a shared secret.
+    /// of this one.
     ResultKey,
 }
 
@@ -67,8 +67,8 @@ pub enum SealedBatchOutcome {
     /// Create: an HTTP 410 answer; see the error's reason.
     Gone,
     /// Any other answer after which the library does not send again, or something
-    /// here that keeps it from sending. The message says whether the same bytes
-    /// can go later, once that is put right.
+    /// here that keeps it from sending. After a create the message says whether the
+    /// same bytes can go later, once that is put right.
     Stopped,
     /// Read: the batch was deleted.
     Deleted,
@@ -151,7 +151,8 @@ pub struct ReplacedBatch {
     pub job_file: PathBuf,
     /// Something that its epoch signed was found, so that batch was accepted.
     pub accepted: bool,
-    /// Its job file is still there. It alone opens that batch's answers.
+    /// Its job file was found. Opening that batch's answers takes that file, and its
+    /// result key too if that is kept elsewhere.
     pub job_file_found: bool,
     /// What was found.
     pub evidence: Option<ReplacedEvidence>,
@@ -449,7 +450,10 @@ impl SealedBatchError {
         let place = if report.job_file_found {
             format!("its job file is {file}")
         } else {
-            format!("its job file ({file}) cannot be found; it alone opens that batch's answers")
+            format!(
+                "its job file ({file}) cannot be found: to open that batch's answers, put the \
+                 original job file back, and supply its result key if that was kept elsewhere"
+            )
         };
         let found = if report.accepted {
             format!(
