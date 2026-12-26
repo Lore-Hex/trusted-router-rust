@@ -1,0 +1,227 @@
+//! The shared vectors of sealed batches, copied from the gateway's repository
+//! (`sealed-batches.source.json` names the commit and each file's SHA-256), and
+//! the inventory of the cases that a test runs.
+
+use crate::batches::hpke::PrivateHalf;
+use crate::batches::recipient::Opener;
+use crate::batches::results::BatchView;
+use base64::engine::general_purpose::STANDARD;
+use base64::Engine as _;
+use futures_util::FutureExt as _;
+use serde_json::Value;
+use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::future::Future;
+use std::path::PathBuf;
+
+pub(super) const X25519: &str = "x25519-hkdf-sha256-aes-256-gcm";
+pub(super) const XWING: &str = "xwing-hkdf-sha256-aes-256-gcm";
+
+pub(super) fn fixtures() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures")
+}
+
+pub(super) fn vector_bytes(name: &str) -> Vec<u8> {
+    fs::read(fixtures().join("sealed-batches").join(name)).unwrap()
+}
+
+pub(super) fn vectors(name: &str) -> Value {
+    serde_json::from_slice(&vector_bytes(name)).unwrap()
+}
+
+/// Every file of the vectors, by its path under their folder.
+pub(super) fn vector_files() -> BTreeSet<String> {
+    let root = fixtures().join("sealed-batches");
+    let mut names = BTreeSet::new();
+    let mut folders = vec![root.clone()];
+    while let Some(folder) = folders.pop() {
+        for entry in fs::read_dir(folder).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                folders.push(path);
+            } else {
+                let name = path.strip_prefix(&root).unwrap().to_str().unwrap();
+                names.insert(name.replace('\\', "/"));
+            }
+        }
+    }
+    names
+}
+
+pub(super) fn text(value: &Value) -> &str {
+    value.as_str().unwrap_or_else(|| panic!("not a string"))
+}
+
+pub(super) fn list(value: &Value) -> &[Value] {
+    value.as_array().unwrap_or_else(|| panic!("not a list"))
+}
+
+pub(super) fn number(value: &Value) -> u64 {
+    value.as_u64().unwrap_or_else(|| panic!("not a number"))
+}
+
+pub(super) fn b64(value: &Value) -> Vec<u8> {
+    STANDARD.decode(text(value)).unwrap()
+}
+
+pub(super) fn to_b64(data: impl AsRef<[u8]>) -> String {
+    STANDARD.encode(data)
+}
+
+pub(super) fn unhex(value: &Value) -> Vec<u8> {
+    let digits = text(value).as_bytes();
+    assert_eq!(digits.len() % 2, 0);
+    let digit = |byte: u8| char::from(byte).to_digit(16).unwrap() as u8;
+    digits
+        .chunks(2)
+        .map(|pair| digit(pair[0]) << 4 | digit(pair[1]))
+        .collect()
+}
+
+pub(super) fn unhex32(value: &Value) -> [u8; 32] {
+    unhex(value).try_into().unwrap()
+}
+
+/// The value of a future that has nothing to wait for.
+pub(super) fn now<T>(future: impl Future<Output = T>) -> T {
+    future.now_or_never().expect("nothing to wait for")
+}
+
+/// The public half of an epoch's result-signing key.
+pub(super) fn signing(epoch: &str) -> [u8; 32] {
+    let epochs = vectors("epochs.json");
+    b64(&epochs["epochs"][epoch]["result_signing"]["public_b64"])
+        .try_into()
+        .unwrap()
+}
+
+pub(super) fn epoch_id() -> String {
+    text(&vectors("epochs.json")["epochs"]["epoch"]["record"]["epoch_id"]).to_owned()
+}
+
+/// The batch of a case, as a client that holds its header and enc sees it.
+pub(super) fn view_of(batch: &Value, signer: &str) -> BatchView {
+    let (header, enc) = (b64(&batch["header_b64"]), b64(&batch["enc_b64"]));
+    BatchView::new(header, enc, epoch_id(), signing(signer)).unwrap()
+}
+
+/// What opens for a result key of the vectors, or none for X-Wing.
+pub(super) fn opener_of(result_key: &Value) -> Option<Opener> {
+    (result_key["suite"] == X25519).then(|| {
+        let seed = unhex32(&result_key["seed_hex"]);
+        Opener::Seed(PrivateHalf::from_seed(&seed))
+    })
+}
+
+/// Numbers that look random and are the same in every run.
+pub(super) struct Numbers(pub(super) u32);
+
+impl Numbers {
+    pub(super) fn below(&mut self, bound: usize) -> usize {
+        self.0 = self.0.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+        (self.0 >> 8) as usize % bound
+    }
+
+    pub(super) fn pick<'a, T: ?Sized>(&mut self, values: &[&'a T]) -> &'a T {
+        values[self.below(values.len())]
+    }
+}
+
+// --- the inventory ---------------------------------------------------------------
+
+/// Which case it is: its place and its name, or its member's name.
+fn case_ids(cases: &Value) -> Vec<String> {
+    let name = |entry: &Value| {
+        ["name", "variant", "object", "mode"]
+            .iter()
+            .find_map(|key| entry.get(key))
+            .map(|name| name.as_str().map_or(name.to_string(), str::to_owned))
+            .unwrap_or_default()
+    };
+    match cases {
+        Value::Array(cases) => {
+            let ids = cases.iter().enumerate();
+            ids.map(|(place, entry)| format!("{place}:{}", name(entry)))
+                .collect()
+        }
+        cases => cases.as_object().unwrap().keys().cloned().collect(),
+    }
+}
+
+/// Every set of cases in a file, by its dotted path: a list of objects, or an
+/// object of objects.
+fn case_sets(value: &Value, path: &str, sets: &mut BTreeMap<String, BTreeSet<String>>) {
+    let is_set = match value {
+        Value::Array(entries) => !entries.is_empty() && entries.iter().all(Value::is_object),
+        Value::Object(members) => {
+            !path.is_empty() && !members.is_empty() && members.values().all(Value::is_object)
+        }
+        _ => false,
+    };
+    if is_set {
+        sets.insert(path.to_owned(), case_ids(value).into_iter().collect());
+    } else if let Value::Object(members) = value {
+        for (name, member) in members {
+            let path = if path.is_empty() {
+                name.clone()
+            } else {
+                format!("{path}.{name}")
+            };
+            case_sets(member, &path, sets);
+        }
+    }
+}
+
+/// The cases that were run, by file and set.
+#[derive(Default)]
+pub(super) struct Seen(RefCell<BTreeMap<(String, String), BTreeSet<String>>>);
+
+impl Seen {
+    /// Every case of a set, to be run.
+    pub(super) fn cases(&self, file: &str, path: &str) -> Vec<Value> {
+        self.cases_but(file, path, &[])
+    }
+
+    /// Every case of a set but the named ones, which this library has nothing to
+    /// do with.
+    pub(super) fn cases_but(&self, file: &str, path: &str, left_out: &[&str]) -> Vec<Value> {
+        let whole = vectors(file);
+        let cases = path.split('.').fold(&whole, |value, part| &value[part]);
+        let ids = case_ids(cases);
+        assert!(!ids.is_empty(), "{file} {path} is empty");
+        let is_left_out = |id: &String| {
+            left_out
+                .iter()
+                .any(|name| id.split_once(':').is_some_and(|(_, id)| id == *name))
+        };
+        let found = ids.iter().filter(|id| is_left_out(id)).count();
+        assert_eq!(found, left_out.len(), "{file} {path}: {left_out:?}");
+        let entries: Vec<Value> = match cases {
+            Value::Array(entries) => entries.clone(),
+            cases => cases.as_object().unwrap().values().cloned().collect(),
+        };
+        let run = entries.into_iter().zip(&ids);
+        let run = run
+            .filter(|(_, id)| !is_left_out(id))
+            .map(|(entry, _)| entry)
+            .collect();
+        let key = (file.to_owned(), path.to_owned());
+        self.0.borrow_mut().entry(key).or_default().extend(ids);
+        run
+    }
+
+    /// Fails unless every case of every set of the file was run.
+    pub(super) fn is_whole(&self, file: &str) {
+        let mut sets = BTreeMap::new();
+        case_sets(&vectors(file), "", &mut sets);
+        let seen: BTreeMap<_, _> = self
+            .0
+            .borrow()
+            .iter()
+            .filter(|((of, _), _)| of == file)
+            .map(|((_, path), ids)| (path.clone(), ids.clone()))
+            .collect();
+        assert_eq!(seen, sets, "{file}: a set or a case is not run");
+    }
+}

@@ -1,0 +1,381 @@
+//! The errors of sealed batches.
+//!
+//! Every error has a `reason`, a short stable word for the rule or the answer
+//! that stopped the call, and a message in plain words. Neither ever holds a
+//! result key's seed, a shared secret, an API key, a request or an opened
+//! answer. One kind holds private text of another sort: a request that the
+//! gateway found not valid comes with the rule and the message that the gateway
+//! sealed to this client, and that message can quote from the request.
+
+use std::borrow::Cow;
+use std::error::Error as StdError;
+use std::fmt;
+use std::path::{Path, PathBuf};
+
+/// What a sealed batch's error is about.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum SealedBatchErrorKind {
+    /// Bytes that are not in their form, or a value that a format cannot hold.
+    Format,
+    /// One of the checks of a finished job refused what came back.
+    /// [`SealedBatchError::check`] is its number.
+    Check,
+    /// This version of the library cannot do what a suite needs: today the
+    /// X-Wing suite, which needs ML-KEM-768.
+    SuiteUnavailable,
+    /// The sealing key could not be got or checked, so nothing was sealed or
+    /// sent. [`SealedBatchError::step`] is the step of the check that refused.
+    SealingKey,
+    /// A job file that is not in its form or does not hold together, or a file
+    /// of the job that is not what it has to be.
+    JobFile,
+    /// The file system refused what a job file or its body needs. The system's
+    /// own error is the source of this one.
+    FileSystem,
+    /// A sealed create that did not end accepted. [`SealedBatchError::outcome`]
+    /// says what is known of the batch.
+    Create,
+    /// A sealed batch could not be read, or it has not finished.
+    /// [`SealedBatchError::outcome`] says which.
+    Read,
+    /// The result key that is kept elsewhere gave an error, which is the source
+    /// of this one, or it gave something else than a shared secret.
+    ResultKey,
+}
+
+/// What is known after a create that did not end accepted, or what a read that
+/// gave no batch or no results ended with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum SealedBatchOutcome {
+    /// Create: the batch may exist and may be running.
+    Uncertain,
+    /// Create: an instance that holds the key refused the body, under its
+    /// signature. The batch may exist all the same.
+    Refused,
+    /// Create: the gateway found a request not valid, under its signature.
+    Rejected,
+    /// Create: the gateway said that a request was not valid, but its answer
+    /// could not be checked.
+    Unchecked,
+    /// Create: the gateway does not take sealed batches from this account, as it
+    /// said to the first attempt of a new create.
+    NotTaken,
+    /// Create: an HTTP 410 answer; see the error's reason.
+    Gone,
+    /// Any other answer after which the library does not send again, or something
+    /// here that keeps it from sending. The message says whether the same bytes
+    /// can go later, once that is put right.
+    Stopped,
+    /// Read: the batch was deleted.
+    Deleted,
+    /// Read: the time for reading the answers is over.
+    Expired,
+    /// Read: the key that opens the batch was lost.
+    KeyLost,
+    /// Read: the gateway says that it has no such batch.
+    NotFound,
+    /// Read: the job has not ended.
+    NotFinished,
+    /// Read: the finished job is stored in a form without a signed summary.
+    FormatOld,
+    /// Read: no read gave a usable answer in the time allowed.
+    Unavailable,
+    /// Read: the job had not ended when the time allowed was over.
+    Timeout,
+}
+
+impl SealedBatchOutcome {
+    /// The outcome as one stable word, the same in every client library.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Uncertain => "uncertain",
+            Self::Refused => "refused",
+            Self::Rejected => "rejected",
+            Self::Unchecked => "unchecked",
+            Self::NotTaken => "not_taken",
+            Self::Gone => "gone",
+            Self::Stopped => "stopped",
+            Self::Deleted => "deleted",
+            Self::Expired => "expired",
+            Self::KeyLost => "key_lost",
+            Self::NotFound => "not_found",
+            Self::NotFinished => "not_finished",
+            Self::FormatOld => "format_old",
+            Self::Unavailable => "unavailable",
+            Self::Timeout => "timeout",
+        }
+    }
+}
+
+impl fmt::Display for SealedBatchOutcome {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(self.as_str())
+    }
+}
+
+/// What proves that a replaced batch was accepted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum ReplacedEvidence {
+    /// The epoch's signed receipt.
+    Receipt,
+    /// The signed summary of the finished job.
+    Summary,
+    /// An answer that the epoch signed.
+    Answer,
+}
+
+impl ReplacedEvidence {
+    /// The evidence as one stable word, the same in every client library.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Receipt => "receipt",
+            Self::Summary => "summary",
+            Self::Answer => "answer",
+        }
+    }
+}
+
+/// What a call found of the batch that a job made with
+/// [`NewSealedBatch::replaces`](crate::NewSealedBatch::replaces) replaces.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct ReplacedBatch {
+    /// The replaced batch's id.
+    pub batch_id: String,
+    /// Its job file, as `replaces` named it.
+    pub job_file: PathBuf,
+    /// Something that its epoch signed was found, so that batch was accepted.
+    pub accepted: bool,
+    /// Its job file is still there. It alone opens that batch's answers.
+    pub job_file_found: bool,
+    /// What was found.
+    pub evidence: Option<ReplacedEvidence>,
+}
+
+/// An error about a sealed batch, its key or its files.
+///
+/// [`SealedBatchError::reason`] is the word to decide by, together with
+/// [`SealedBatchError::kind`] and [`SealedBatchError::outcome`]. The message is
+/// for people to read.
+pub struct SealedBatchError {
+    kind: SealedBatchErrorKind,
+    reason: Cow<'static, str>,
+    message: String,
+    details: Box<Details>,
+}
+
+/// What only some of the kinds have.
+#[derive(Default)]
+struct Details {
+    detail: String,
+    index: Option<usize>,
+    check: Option<u8>,
+    step: Option<u8>,
+    outcome: Option<SealedBatchOutcome>,
+    job_file: Option<PathBuf>,
+    status_code: Option<u16>,
+    param: Option<String>,
+    refusal_reason: Option<String>,
+    rule: Option<String>,
+    detail_message: Option<String>,
+    proof_of_acceptance: bool,
+    replaced: Option<ReplacedBatch>,
+    source: Option<Box<dyn StdError + Send + Sync>>,
+}
+
+impl SealedBatchError {
+    /// What the error is about.
+    pub fn kind(&self) -> SealedBatchErrorKind {
+        self.kind
+    }
+
+    /// A short stable word for the rule or the answer that stopped the call, the
+    /// same in every client library.
+    pub fn reason(&self) -> &str {
+        &self.reason
+    }
+
+    /// The step of the sealing key's check that refused: 1 the answer that
+    /// carries the key, 2 the attestation token, 3 the token's binding to the key
+    /// document, 4 the signed custody list, 5 the image on that list, 6 the time
+    /// left to seal and a suite that this client has.
+    pub fn step(&self) -> Option<u8> {
+        self.details.step
+    }
+
+    /// The check of a finished job that refused: 1 the signed summary, 2 one
+    /// answer for every index, 3 each answer's signature, 4 each answer opens
+    /// under the result key.
+    pub fn check(&self) -> Option<u8> {
+        self.details.check
+    }
+
+    /// What is known of the batch after a create or a read.
+    pub fn outcome(&self) -> Option<SealedBatchOutcome> {
+        self.details.outcome
+    }
+
+    /// What the gateway's answer was about, when it named the `model`, the `pool`
+    /// or one of the order's terms (`pool.on_deadline`, say).
+    pub fn param(&self) -> Option<&str> {
+        self.details.param.as_deref()
+    }
+
+    /// The position, from 0, of the request or the answer concerned.
+    pub fn index(&self) -> Option<usize> {
+        self.details.index
+    }
+
+    /// For a request that the gateway found not valid, the rule that it broke.
+    /// Nothing should be decided by it.
+    pub fn rule(&self) -> Option<&str> {
+        self.details.rule.as_deref()
+    }
+
+    /// For a request that the gateway found not valid, what the gateway said
+    /// about it, sealed to this client. It can quote from the request.
+    pub fn detail_message(&self) -> Option<&str> {
+        self.details.detail_message.as_deref()
+    }
+
+    /// The reason that a signed refusal of the create gives.
+    pub fn refusal_reason(&self) -> Option<&str> {
+        self.details.refusal_reason.as_deref()
+    }
+
+    /// The job file that the error is about. After a create it stays where it is.
+    pub fn job_file(&self) -> Option<&Path> {
+        self.details.job_file.as_deref()
+    }
+
+    /// The HTTP status of the answer that ended the call.
+    pub fn status_code(&self) -> Option<u16> {
+        self.details.status_code
+    }
+
+    /// True on a read's 404 when the job file holds the epoch's signed receipt:
+    /// the batch was accepted, and storage may have removed it since.
+    pub fn proof_of_acceptance(&self) -> bool {
+        self.details.proof_of_acceptance
+    }
+
+    /// For a job made with [`NewSealedBatch::replaces`](crate::NewSealedBatch::replaces),
+    /// what the call found of the batch that it replaces.
+    pub fn replaced(&self) -> Option<&ReplacedBatch> {
+        self.details.replaced.as_ref()
+    }
+
+    // --- how the rest of this module makes them ---------------------------------
+
+    fn new(
+        kind: SealedBatchErrorKind,
+        reason: impl Into<Cow<'static, str>>,
+        message: impl Into<String>,
+    ) -> Self {
+        Self {
+            kind,
+            reason: reason.into(),
+            message: message.into(),
+            details: Box::default(),
+        }
+    }
+
+    /// A rule of a format, by its word and what broke it.
+    pub(super) fn format(reason: &'static str, detail: impl Into<String>) -> Self {
+        let detail = detail.into();
+        let message = if detail.is_empty() {
+            reason.to_owned()
+        } else {
+            format!("{reason}: {detail}")
+        };
+        let mut error = Self::new(SealedBatchErrorKind::Format, reason, message);
+        error.details.detail = detail;
+        error
+    }
+
+    /// One of the four checks of a finished job.
+    pub(super) fn failed_check(check: u8, reason: &'static str, detail: &str) -> Self {
+        let mut error = Self::format(reason, detail);
+        error.kind = SealedBatchErrorKind::Check;
+        error.details.check = Some(check);
+        error
+    }
+
+    pub(super) fn suite_unavailable(reason: &'static str, message: &str) -> Self {
+        Self::new(SealedBatchErrorKind::SuiteUnavailable, reason, message)
+    }
+
+    /// The caller's own key, which is kept elsewhere, gave an error.
+    pub(super) fn result_key(source: Box<dyn StdError + Send + Sync>) -> Self {
+        let mut error = Self::new(
+            SealedBatchErrorKind::ResultKey,
+            "result_key_failed",
+            "the result key that is kept elsewhere gave an error, which is this one's source",
+        );
+        error.details.source = Some(source);
+        error
+    }
+
+    pub(super) fn at_index(mut self, index: u64) -> Self {
+        self.details.index = usize::try_from(index).ok();
+        self
+    }
+
+    /// What broke the rule, when the reason has more to say.
+    pub(super) fn detail(&self) -> &str {
+        &self.details.detail
+    }
+
+    /// Whether bytes or a value broke a rule of the formats, the checks of a
+    /// finished job among them.
+    pub(super) fn is_format(&self) -> bool {
+        matches!(
+            self.kind,
+            SealedBatchErrorKind::Format | SealedBatchErrorKind::Check
+        )
+    }
+}
+
+impl fmt::Display for SealedBatchError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(&self.message)
+    }
+}
+
+// The message and the rule's text are left out: for a request that is not valid
+// they can quote from it.
+impl fmt::Debug for SealedBatchError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let details = &self.details;
+        formatter
+            .debug_struct("SealedBatchError")
+            .field("kind", &self.kind)
+            .field("reason", &self.reason)
+            .field("step", &details.step)
+            .field("check", &details.check)
+            .field("outcome", &details.outcome)
+            .field("index", &details.index)
+            .field("param", &details.param)
+            .field("refusal_reason", &details.refusal_reason)
+            .field("job_file", &details.job_file)
+            .field("status_code", &details.status_code)
+            .field("proof_of_acceptance", &details.proof_of_acceptance)
+            .field("replaced", &details.replaced)
+            .finish_non_exhaustive()
+    }
+}
+
+impl StdError for SealedBatchError {
+    fn source(&self) -> Option<&(dyn StdError + 'static)> {
+        match &self.details.source {
+            Some(source) => Some(&**source),
+            None => None,
+        }
+    }
+}
+
+/// The result of what this module does by itself.
+pub(super) type Sealed<T> = Result<T, SealedBatchError>;

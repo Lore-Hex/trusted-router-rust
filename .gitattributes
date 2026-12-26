@@ -1,2 +1,4 @@
 # Shared across SDKs: preserve literal producer fixture bytes on every platform.
 crates/trusted-router/tests/fixtures/auth-wire-fixtures.json -text
+crates/trusted-router/tests/fixtures/sealed-batches.source.json -text
+crates/trusted-router/tests/fixtures/sealed-batches/** -text

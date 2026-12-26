@@ -8,6 +8,8 @@
 #![deny(missing_docs, rustdoc::broken_intra_doc_links)]
 
 mod attestation;
+#[allow(dead_code, reason = "the calls that use these formats follow")]
+mod batches;
 mod blocking;
 mod client;
 mod constants;
