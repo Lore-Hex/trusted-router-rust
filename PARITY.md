@@ -29,6 +29,8 @@ and Java SDKs. The table is a release gate, not a roadmap claim.
 
 ## Intentional boundaries
 
+- Batches are not part of this SDK. The Python, JavaScript and Go SDKs create and
+  read encrypted batches.
 - Stateful Responses operations remain server-classified compatibility errors.
 - Rust cannot portably extract a TLS exporter from an arbitrary caller-supplied
   Reqwest client. Full channel-bound verification therefore accepts the live

@@ -27,5 +27,8 @@ requires request and response traffic bindings by default. The
 `ReceiptVerificationOptions::require_bindings = false` escape hatch is for
 intentional signature-only or partial-binding inspection.
 
+This crate has no calls for batches. The Python, JavaScript and Go SDKs create
+and read encrypted batches: see [the batch guide](https://trustedrouter.com/docs/batch).
+
 See the [repository README](https://github.com/Lore-Hex/trusted-router-rust) for
 the complete guide and C ABI.
