@@ -410,6 +410,23 @@ fn a_new_file_has_only_a_private_name_until_it_is_whole_and_synced() {
 
 #[cfg(unix)]
 #[test]
+fn a_file_that_took_the_private_name_is_not_taken_for_the_one_that_was_written() {
+    let folder = Folder::new();
+    let (file, moved) = (folder.file("orders.body"), folder.file("moved"));
+    let mut created = NewFile::create(&file, &file).unwrap();
+    let private = folder.file(&folder.names()[0]);
+    folder.before(Step::Sync, 1, move |_| {
+        fs::rename(&private, &moved).unwrap();
+        fs::write(&private, "whole").unwrap();
+    });
+    let written = created.write(b"whole").unwrap();
+    created.publish().unwrap();
+    let is_the_one = |name| written.is_one_file(&FileInfo::at(&folder.file(name)).unwrap());
+    assert!(is_the_one("moved") && !is_the_one("orders.body"));
+}
+
+#[cfg(unix)]
+#[test]
 fn a_file_that_cannot_be_synced_is_not_published() {
     let folder = Folder::new();
     folder.fails(Step::Sync, libc::EIO);

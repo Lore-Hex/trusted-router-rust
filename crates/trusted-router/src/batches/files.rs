@@ -360,12 +360,21 @@ impl NewFile {
             Some(open) => open
                 .write_all(data)
                 .and_then(|()| at(Step::Sync, &self.file))
-                .and_then(|()| open.sync_all()),
+                .and_then(|()| open.sync_all())
+                .and_then(|()| open.metadata()),
         };
-        // It is closed before it gets a name, and before it is looked at: Windows can
-        // settle the time of the last change only then.
-        self.open = None;
-        let written = written.and_then(|()| FileInfo::at(&self.temporary));
+        self.open = None; // closed before it gets a name
+        let written = written.and_then(|metadata| {
+            if cfg!(unix) {
+                // The number of the file that was open. By now another program's file can
+                // be at the private name, and it is not taken for this one.
+                Ok(FileInfo::of(&metadata))
+            } else {
+                // Without a number the time of the last change counts, and Windows can
+                // settle that only when the file is closed.
+                FileInfo::at(&self.temporary)
+            }
+        });
         written.map_err(|error| self.refused(error))
     }
 
