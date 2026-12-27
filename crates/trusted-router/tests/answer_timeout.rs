@@ -12,13 +12,16 @@ use std::collections::BTreeMap;
 use std::net::TcpListener;
 use std::time::Duration;
 
+use http::Method;
+use serde_json::{json, Value};
 use tokio::time::Instant;
 use trusted_router::{
-    CallOptions, ChatRequest, Client, EmbeddingsRequest, Error, MessagesRequest, ResponsesRequest,
-    DEFAULT_ANSWER_TIMEOUT, DEFAULT_REQUEST_TIMEOUT,
+    CallOptions, ChatRequest, Client, ClientBuilder, EmbeddingsRequest, Error, MessagesRequest,
+    Plane, ResponsesRequest, DEFAULT_ANSWER_TIMEOUT, DEFAULT_REQUEST_TIMEOUT,
 };
 
 const HOUR: Duration = Duration::from_secs(3600);
+const TWO_MINUTES: Duration = Duration::from_secs(120);
 const ANSWERS: [&str; 3] = ["chat_completions", "responses", "messages"];
 
 /// The time that the call takes to give up, with a timeout of the client and one of the call.
@@ -27,17 +30,26 @@ async fn patience(
     client: Option<Option<Duration>>,
     call: Option<Duration>,
 ) -> Duration {
+    let builder = Client::builder().max_retries(0);
+    let builder = match client {
+        Some(timeout) => builder.timeout(timeout),
+        None => builder,
+    };
+    let (waited, error) = failure(name, builder, call).await;
+    assert!(matches!(error, Error::Timeout(_)), "{name}: {error:?}");
+    waited
+}
+
+/// The time that the call takes to fail, in whole seconds, and its error.
+async fn failure(name: &str, builder: ClientBuilder, call: Option<Duration>) -> (Duration, Error) {
     let silent = TcpListener::bind("127.0.0.1:0").unwrap();
     let base = format!("http://{}/v1", silent.local_addr().unwrap());
-    let mut builder = Client::builder()
+    let client = builder
         .api_key("sk-test")
         .api_base_url(&base)
         .control_base_url(&base)
-        .max_retries(0);
-    if let Some(timeout) = client {
-        builder = builder.timeout(timeout);
-    }
-    let client = builder.build().unwrap();
+        .build()
+        .unwrap();
     let call_options = CallOptions {
         timeout: call,
         ..CallOptions::default()
@@ -86,13 +98,25 @@ async fn patience(
             request.call_options = call_options;
             client.chat_completions_stream(request).await.err()
         }
+        "responses_stream" => {
+            let mut request = ResponsesRequest::text("m", "hi");
+            request.call_options = call_options;
+            client.responses_stream(request).await.err()
+        }
+        "request" => client
+            .request::<Value>(
+                Plane::Inference,
+                Method::POST,
+                "/messages",
+                Some(json!({})),
+                call_options,
+            )
+            .await
+            .err(),
         _ => panic!("{name}"),
     };
-    assert!(
-        matches!(error, Some(Error::Timeout(_))),
-        "{name}: {error:?}"
-    );
-    Duration::from_secs(started.elapsed().as_secs())
+    let waited = Duration::from_secs(started.elapsed().as_secs());
+    (waited, error.unwrap())
 }
 
 #[tokio::test(start_paused = true)]
@@ -121,10 +145,32 @@ async fn a_timeout_that_was_set_counts() {
         );
         assert_eq!(patience(name, Some(None), Some(nine)).await, nine, "{name}");
         // The default's number, but asked for.
-        assert_eq!(
-            patience(name, Some(Some(DEFAULT_REQUEST_TIMEOUT)), None).await,
-            DEFAULT_REQUEST_TIMEOUT,
-            "{name}"
+        for (client, call) in [(Some(Some(TWO_MINUTES)), None), (None, Some(TWO_MINUTES))] {
+            assert_eq!(patience(name, client, call).await, TWO_MINUTES, "{name}");
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_callers_own_http_client_keeps_its_timeout() {
+    for name in ANSWERS {
+        let theirs = reqwest::Client::builder()
+            .timeout(Duration::from_secs(11))
+            .build()
+            .unwrap();
+        let builder = Client::builder().max_retries(0).http_client(theirs);
+        let (waited, _) = failure(name, builder, None).await;
+        assert_eq!(waited, Duration::from_secs(11), "{name}");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn each_attempt_may_take_an_hour() {
+    for name in ANSWERS {
+        let (waited, _) = failure(name, Client::builder().max_retries(2), None).await;
+        assert!(
+            waited >= 3 * HOUR && waited < 3 * HOUR + TWO_MINUTES,
+            "{name}: {waited:?}"
         );
     }
 }
@@ -145,11 +191,10 @@ async fn other_calls_and_streams_keep_their_limit() {
         "embeddings",
         "responses_input_tokens",
         "chat_completions_stream",
+        "responses_stream",
+        "request",
     ] {
-        assert_eq!(
-            patience(name, None, None).await,
-            DEFAULT_REQUEST_TIMEOUT,
-            "{name}"
-        );
+        assert_eq!(patience(name, None, None).await, TWO_MINUTES, "{name}");
     }
+    assert_eq!(DEFAULT_REQUEST_TIMEOUT, TWO_MINUTES);
 }

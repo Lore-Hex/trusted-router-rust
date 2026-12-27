@@ -208,7 +208,8 @@ impl ClientBuilder {
         self
     }
 
-    /// Sets the timeout of each attempt of every call. `None` disables it.
+    /// Sets the timeout of each attempt of every call. `None` disables it. It limits the
+    /// time until the response begins, and then the time that the rest of it takes.
     ///
     /// Without this, `chat_completions`, `responses` and `messages`, which wait for a
     /// whole answer, may take [`DEFAULT_ANSWER_TIMEOUT`](crate::DEFAULT_ANSWER_TIMEOUT),
