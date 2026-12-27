@@ -1,6 +1,6 @@
 //! Request and response models.
 
-use crate::client::{host_only, CallOptions};
+use crate::client::{origin, CallOptions};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -624,8 +624,8 @@ pub struct ActivityResponse {
 
 /// Broadcast destination.
 ///
-/// Its `Debug` form shows of the endpoint the host alone: the address of a webhook can have
-/// a credential in it.
+/// Its `Debug` form shows of the endpoint only the scheme, the host and a port that is not
+/// the usual one: the address of a webhook can have a credential in it.
 #[derive(Clone, Serialize, Deserialize)]
 pub struct BroadcastDestination {
     /// Destination ID.
@@ -660,7 +660,7 @@ impl fmt::Debug for BroadcastDestination {
             .field("id", &self.id)
             .field("destination_type", &self.destination_type)
             .field("name", &self.name)
-            .field("endpoint", &self.endpoint.as_deref().map(host_only))
+            .field("endpoint", &self.endpoint.as_deref().map(origin))
             .field("enabled", &self.enabled)
             .field("include_content", &self.include_content)
             .field("method", &self.method)

@@ -208,28 +208,35 @@ async fn a_batch_goes_from_its_create_to_its_opened_answers() {
     assert_eq!(results.len(), 3);
 }
 
-/// The README names such a file, and what it can hold.
+/// The README names the file that a failed cleanup can leave, and what it can hold.
 #[tokio::test]
-async fn a_temporary_file_that_cannot_be_removed_ends_nothing_and_stays_with_the_seed() {
-    let world = World::new();
-    world.folder.meanwhile(|step, _| match step {
-        Step::Remove => Err(std::io::ErrorKind::PermissionDenied.into()),
-        _ => Ok(()),
-    });
-    let job = create(&world).await.unwrap();
-    assert_eq!(state(&job).await, SealedBatchState::Accepted);
-    assert!(!world.body().exists());
-    let its_own = |name: &String| {
-        let hex = name.strip_prefix(".orders.sealed.json.");
-        let hex = hex.and_then(|name| name.strip_suffix(".tmp"));
-        hex.is_some_and(|hex| hex.len() == 16 && hex.bytes().all(|b| b.is_ascii_hexdigit()))
-    };
-    let names = world.folder.names().into_iter();
-    let left: Vec<_> = names.filter(its_own).collect();
-    assert_eq!(left.len(), 1);
-    let seed = |name: &str| world.stored(name)["result_key"]["private_seed"].clone();
-    assert!(seed(JOB).is_string());
-    assert_eq!(seed(&left[0]), seed(JOB));
+async fn a_cleanup_that_fails_ends_nothing_and_can_leave_a_second_name_with_the_seed() {
+    for links in [true, false] {
+        let world = World::new();
+        let links = links && world.folder.has_links();
+        world.folder.meanwhile(move |step, _| match step {
+            Step::Link if !links => Err(std::io::ErrorKind::Unsupported.into()),
+            Step::Remove => Err(std::io::ErrorKind::PermissionDenied.into()),
+            _ => Ok(()),
+        });
+        let job = create(&world).await.unwrap();
+        assert_eq!(state(&job).await, SealedBatchState::Accepted);
+        assert!(!world.body().exists());
+        let its_own = |name: &String| {
+            let hex = name.strip_prefix(".orders.sealed.json.");
+            let hex = hex.and_then(|name| name.strip_suffix(".tmp"));
+            hex.is_some_and(|hex| hex.len() == 16 && hex.bytes().all(|b| b.is_ascii_hexdigit()))
+        };
+        let names = world.folder.names().into_iter();
+        let left: Vec<_> = names.filter(its_own).collect();
+        // Without hard links the file moved to its name, and has no second one.
+        assert_eq!(left.len(), usize::from(links));
+        let seed = |name: &str| world.stored(name)["result_key"]["private_seed"].clone();
+        assert!(seed(JOB).is_string());
+        for second in left {
+            assert_eq!(seed(&second), seed(JOB));
+        }
+    }
 }
 
 #[tokio::test]

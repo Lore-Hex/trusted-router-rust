@@ -8,9 +8,10 @@ use ring::hmac;
 use std::collections::BTreeMap;
 use std::sync::Mutex;
 
-/// A sender that was made: the key that it is for, and how many messages it was given to
-/// seal.
+/// A sender that was made: how many there were before it, the key that it is for, and how
+/// many messages it was given to seal.
 struct Made {
+    earlier: usize,
     recipient: Vec<u8>,
     messages: usize,
 }
@@ -20,11 +21,13 @@ static SENDERS: Mutex<BTreeMap<[u8; 32], Made>> = Mutex::new(BTreeMap::new());
 
 /// Where the library says that it has made a sender for this key.
 pub(in crate::batches) fn begun(recipient: &[u8], enc: &[u8; 32]) {
+    let mut senders = SENDERS.lock().unwrap();
     let made = Made {
+        earlier: senders.len(),
         recipient: recipient.to_vec(),
         messages: 0,
     };
-    SENDERS.lock().unwrap().insert(*enc, made);
+    senders.insert(*enc, made);
 }
 
 /// Where it says that the sender gets a message to seal.
@@ -34,14 +37,13 @@ pub(in crate::batches) fn seals(enc: &[u8; 32]) {
     }
 }
 
-/// How many messages each sender for this key was given, the fewest first. No other test may
-/// have the key.
+/// How many messages each sender for this key was given, in the order in which they were
+/// made. No other test may have the key.
 pub(super) fn sealed_for(recipient: &[u8]) -> Vec<usize> {
     let senders = SENDERS.lock().unwrap();
     let its = senders.values().filter(|made| made.recipient == recipient);
-    let mut messages: Vec<_> = its.map(|made| made.messages).collect();
-    messages.sort_unstable();
-    messages
+    let its: BTreeMap<_, _> = its.map(|made| (made.earlier, made.messages)).collect();
+    its.into_values().collect()
 }
 
 fn open(

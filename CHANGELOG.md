@@ -36,10 +36,12 @@
 - The `Debug` forms of the sign-in types no longer show the delegated key, the code, the
   verifier, the state and who signed in: `OAuthPkcePair`, `OAuthAuthorizeOptions`,
   `OAuthAuthorization`, `OAuthKeyExchangeRequest`, `OAuthKeyExchangeResponse`,
-  `OAuthCallback`, `OAuthLoopbackOptions` and `OAuthLoopback`.
+  `OAuthCallback`, `OAuthLoopbackOptions` and `OAuthLoopback`. They show the challenge,
+  which does not tell the verifier with `S256`, the one method that this SDK makes.
 - The `Debug` forms of `AttestationVerificationOptions` and `DocumentVerificationOptions`
   no longer show the HTTP client that you give, whose default headers can be credentials.
-  That of `BroadcastDestination` shows of the endpoint the host alone.
+  That of `BroadcastDestination` shows of the endpoint only the scheme, the host and a
+  port that is not the usual one.
 
 ## 0.5.3
 

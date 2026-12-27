@@ -22,8 +22,10 @@ const MAX_DEPTH: usize = 127;
 
 /// What a text may cost: 1 for each value and for each member's name in it, and [`OBJECT`]
 /// more for each object. That bounds the memory that it takes once it is read, which is far
-/// more than the few bytes that can spell a value. A read of 50,000 answers costs some
-/// 1,550,000, so there is room for members that answers may get one day.
+/// more than the few bytes that can spell a value. The read of a finished batch of 50,000
+/// requests costs some 1,550,000. That of a Pool order costs some 2,800,000 when each of its
+/// requests was answered by a run of its own. So there is room for members that such a read
+/// may get one day.
 pub(super) const MAX_COST: usize = 4_000_000;
 
 /// The same for an answer that was opened: a long list of embeddings has millions of

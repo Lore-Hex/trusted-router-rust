@@ -54,8 +54,9 @@ pub struct CallOptions {
     pub headers: BTreeMap<String, String>,
 }
 
-// A description can end in a log. So neither a key nor what a header says goes into one,
-// here and in the types below.
+// A description can end in a log. So neither the API key nor a value of the headers that are
+// given goes into one, here and in the types below. The workspace ID and the idempotency
+// key do.
 impl fmt::Debug for CallOptions {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
@@ -108,10 +109,11 @@ pub(crate) fn address(given: &str) -> String {
     Url::parse(given).map_or_else(|_| "not a URL".to_owned(), |url| host_and_path(&url))
 }
 
-/// Of a webhook's address the host alone, since its path can be a credential too.
-pub(crate) fn host_only(given: &str) -> String {
-    let host = |url: Url| up_to(&url, Position::BeforePath);
-    Url::parse(given).map_or_else(|_| "not a URL".to_owned(), host)
+/// Of a webhook's address only the scheme, the host and a port that is not the usual one,
+/// since its path can be a credential too.
+pub(crate) fn origin(given: &str) -> String {
+    let origin = |url: Url| up_to(&url, Position::BeforePath);
+    Url::parse(given).map_or_else(|_| "not a URL".to_owned(), origin)
 }
 
 /// Builder for an asynchronous [`Client`].

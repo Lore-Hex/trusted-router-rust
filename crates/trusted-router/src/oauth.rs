@@ -20,7 +20,8 @@ pub const DEFAULT_OAUTH_LOOPBACK_PORT: u16 = 3000;
 
 // A description can end in a log. So the types below say whether they hold a key, a code, a
 // verifier, a state or something of a person, and show nothing of it. An address is shown
-// without its query, which can have the state in it.
+// without its query, which can have the state in it. The challenge is shown: it does not tell
+// the verifier with S256, the one method that this SDK makes.
 
 /// PKCE verifier and S256 challenge.
 ///

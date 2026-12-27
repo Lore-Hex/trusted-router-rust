@@ -19,7 +19,7 @@ use crate::batches::objects::{
     read_answer, read_one_spelling, rebuild, ApiSeal, FinalSummary, FinishedRead, OneSpelling,
     ReturnedAnswer, SealBlock, SealedDetail, SignedRefusal,
 };
-use crate::batches::recipient::{check_public_half, require_suite, Opener};
+use crate::batches::recipient::{check_public_half, require_suite};
 use crate::batches::reply::{
     verify_batch_object, verify_create_reply, verify_detail, verify_stored_receipt,
     verify_stored_refusal, CreateReply,
@@ -571,12 +571,44 @@ mod run {
     }
 
     /// The result key of the case of this name in `answers.json`.
-    fn result_key(name: &Value) -> Option<Opener> {
+    fn result_key(name: &Value) -> Value {
         let answers = vectors("answers.json");
         let case = list(&answers["cases"])
             .iter()
             .find(|case| case["name"] == *name);
-        opener_of(&case.unwrap()["result_key"])
+        case.unwrap()["result_key"].clone()
+    }
+
+    /// Its private half, when it is one that this library has.
+    fn half_of(key: &Value) -> Option<PrivateHalf> {
+        (key["suite"] == X25519).then(|| {
+            let private = PrivateHalf::from_seed(&unhex32(&key["seed_hex"]));
+            assert_eq!(private.bytes().as_slice(), unhex(&key["private_hex"]));
+            assert_eq!(private.public().as_slice(), b64(&key["public_b64"]));
+            private
+        })
+    }
+
+    /// The key schedule of one message, given its shared secret.
+    fn is_scheduled(shared: &[u8; 32], info: &[u8], hpke: &Value) {
+        let schedule = Schedule::new(shared, info);
+        assert_eq!(schedule.key().as_slice(), unhex(&hpke["key_hex"]));
+        assert_eq!(
+            schedule.base_nonce().as_slice(),
+            unhex(&hpke["base_nonce_hex"])
+        );
+        assert_eq!(
+            schedule.exporter().as_slice(),
+            unhex(&hpke["exporter_secret_hex"])
+        );
+    }
+
+    /// The same for a message to this key, which gives the shared secret.
+    fn is_sealed_to(private: &PrivateHalf, enc: &[u8], info: &[u8], hpke: &Value) {
+        assert_eq!(enc, b64(&hpke["enc_b64"]));
+        let shared = private.decapsulate(enc).unwrap();
+        assert_eq!(shared.as_slice(), unhex(&hpke["shared_secret_hex"]));
+        is_scheduled(&shared, info, hpke);
     }
 
     pub(super) fn details_of_a_request_that_is_not_valid(seen: &Seen) {
@@ -599,7 +631,11 @@ mod run {
                 &parts.ciphertext,
             );
             assert_eq!(hex(&message), text(&detail["signature_message_hex"]));
-            let opener = result_key(&case["name"]);
+            let key = result_key(&case["name"]);
+            if let Some(private) = half_of(&key) {
+                is_sealed_to(&private, &parts.enc, &info, &detail["hpke"]);
+            }
+            let opener = opener_of(&key);
             let shown = |view: &BatchView, raw: &str| {
                 let signed = verify_detail(view, read_one_spelling(raw.as_bytes())?)?;
                 match &opener {
@@ -682,7 +718,7 @@ mod run {
                 }
                 Ok(CreateReply::Detail(detail)) => {
                     assert_eq!(expect["accepted"], true);
-                    if let Some(opener) = result_key(&entry["case"]) {
+                    if let Some(opener) = opener_of(&result_key(&entry["case"])) {
                         assert!(now(detail.open(&view, &opener)).is_ok());
                     }
                 }
@@ -694,20 +730,6 @@ mod run {
 
     fn view_of_answers(case: &Value) -> BatchView {
         view_of(case, text(&case["signing_key"]))
-    }
-
-    /// The key schedule of one message, given its shared secret.
-    fn is_scheduled(shared: &[u8; 32], info: &[u8], hpke: &Value) {
-        let schedule = Schedule::new(shared, info);
-        assert_eq!(schedule.key().as_slice(), unhex(&hpke["key_hex"]));
-        assert_eq!(
-            schedule.base_nonce().as_slice(),
-            unhex(&hpke["base_nonce_hex"])
-        );
-        assert_eq!(
-            schedule.exporter().as_slice(),
-            unhex(&hpke["exporter_secret_hex"])
-        );
     }
 
     fn place<'a>(view: &'a BatchView, index: u64, run: &'a str) -> Place<'a> {
@@ -734,13 +756,7 @@ mod run {
                 text(&case["summary"]["signature_message_hex"])
             );
             assert_eq!(rebuilt::<FinalSummary>(summary).unwrap().write(), summary);
-            let key = &case["result_key"];
-            let private = (key["suite"] == X25519).then(|| {
-                let private = PrivateHalf::from_seed(&unhex32(&key["seed_hex"]));
-                assert_eq!(private.bytes().as_slice(), unhex(&key["private_hex"]));
-                assert_eq!(private.public().as_slice(), b64(&key["public_b64"]));
-                private
-            });
+            let private = half_of(&case["result_key"]);
             for entry in case.each("answers") {
                 let answer: ReturnedAnswer = rebuilt(text(&entry["returned_json"])).unwrap();
                 let place = place(&view, number(&entry["index"]), text(&entry["run"]));
@@ -749,10 +765,7 @@ mod run {
                 let message = answer_message(place, &answer.enc, &answer.ciphertext);
                 assert_eq!(hex(&message), text(&entry["signature_message_hex"]));
                 if let Some(private) = &private {
-                    let hpke = &entry["hpke"];
-                    let shared = private.decapsulate(&answer.enc).unwrap();
-                    assert_eq!(shared.as_slice(), unhex(&hpke["shared_secret_hex"]));
-                    is_scheduled(&shared, &info, hpke);
+                    is_sealed_to(private, &answer.enc, &info, &entry["hpke"]);
                 }
                 entry.done();
             }
@@ -760,10 +773,25 @@ mod run {
                 let extra = text(&case["extra_answers"][hpke.id()]);
                 let extra: ReturnedAnswer = rebuilt(extra).unwrap();
                 assert_eq!(extra.enc, b64(&hpke["enc_b64"]));
-                // What another batch's answer is bound to is not in the file.
-                if private.is_some() && hpke.id() != "answer-1-of-another-batch" {
-                    let info = answer_info(place(&view, extra.index, &extra.run));
-                    is_scheduled(&unhex32(&hpke["shared_secret_hex"]), &info, &hpke);
+                if let Some(private) = &private {
+                    // What another batch's answer is bound to is in that batch's summary.
+                    let other = &case["extra_summaries"]["summary-of-another-batch"];
+                    let other: FinalSummary = rebuilt(text(other)).unwrap();
+                    let its_header = unhex32(&json!(other.header_hash));
+                    let mut place = place(&view, extra.index, &extra.run);
+                    if hpke.id() == "answer-1-of-another-batch" {
+                        place.batch_id = &other.batch_id;
+                        place.header_hash = &its_header;
+                        place.count = usize::try_from(other.count).unwrap();
+                    }
+                    let info = answer_info(place);
+                    if hpke.id() == "answer-1-sealed-to-another-key" {
+                        let shared = unhex32(&hpke["shared_secret_hex"]);
+                        assert_ne!(*private.decapsulate(&extra.enc).unwrap(), shared);
+                        is_scheduled(&shared, &info, &hpke);
+                    } else {
+                        is_sealed_to(private, &extra.enc, &info, &hpke);
+                    }
                 }
                 hpke.done();
             }

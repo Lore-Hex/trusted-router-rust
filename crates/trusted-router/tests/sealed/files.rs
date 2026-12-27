@@ -77,6 +77,17 @@ impl Folder {
         names
     }
 
+    /// Whether a file can have a second name here, which is how a new one gets its own.
+    pub(super) fn has_links(&self) -> bool {
+        let names = [self.file("one"), self.file("two")];
+        fs::write(&names[0], "").unwrap();
+        let linked = fs::hard_link(&names[0], &names[1]);
+        for name in names {
+            let _ = fs::remove_file(name);
+        }
+        linked.is_ok()
+    }
+
     /// From now on this happens just before each step of the file work here.
     pub(super) fn meanwhile(
         &self,
@@ -371,11 +382,21 @@ fn without_hard_links_the_name_is_taken_first_and_nothing_is_replaced() {
 
 #[test]
 fn a_new_file_has_only_a_private_name_until_it_is_whole_and_synced() {
+    for links in [true, false] {
+        has_only_a_private_name(links);
+    }
+}
+
+fn has_only_a_private_name(links: bool) {
     let folder = Folder::new();
+    let links = links && folder.has_links();
     let steps = Arc::new(Mutex::new(Vec::new()));
     let taken = steps.clone();
     folder.meanwhile(move |step, _| {
         taken.lock().unwrap().push(step);
+        if step == Step::Link && !links {
+            return Err(io::ErrorKind::Unsupported.into());
+        }
         Ok(())
     });
     let mut created = NewFile::create(&folder.file("orders"), Path::new("shown")).unwrap();
@@ -395,7 +416,12 @@ fn a_new_file_has_only_a_private_name_until_it_is_whole_and_synced() {
         Some(Path::new("shown"))
     );
     created.publish().unwrap();
-    let taken = [Step::Sync, Step::Link, Step::Remove];
+    // Without hard links the file moves to its name, and no private one is left to remove.
+    let taken: &[Step] = if links {
+        &[Step::Sync, Step::Link, Step::Remove]
+    } else {
+        &[Step::Sync, Step::Link, Step::Rename, Step::Remove]
+    };
     assert_eq!(*steps.lock().unwrap(), taken);
     assert_eq!(
         (folder.names(), folder.text("orders")),

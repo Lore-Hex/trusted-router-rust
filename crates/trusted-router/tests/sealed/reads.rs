@@ -773,12 +773,14 @@ async fn an_answer_that_is_no_json_or_nests_too_deep_is_given_as_it_opened() {
 #[tokio::test]
 async fn an_answer_of_very_many_objects_is_given_as_it_opened() {
     let Given { world, job, batch } = accepted().await;
-    // Each costs 21, and what is around them 26, of the 16,000,000 that an answer may cost.
-    let many = |objects: usize| {
-        let objects = ",{}".repeat(objects);
-        format!(r#"{{"custom_id":"many","response":[0{objects}]}}"#)
+    // An answer may cost 16,000,000: here 15,999,963 for the objects, 25 for what is around
+    // them, and 1 for each number.
+    let objects = "{},".repeat(761_903);
+    let many = |numbers: usize| {
+        let numbers = vec!["0"; numbers].join(",");
+        format!(r#"{{"custom_id":"many","response":[{objects}{numbers}]}}"#)
     };
-    let texts = [many(761_903), many(761_904), batch.plaintext(2)];
+    let texts = [many(12), many(13), batch.plaintext(2)];
     let answers = texts.iter().enumerate().map(|(index, text)| {
         let plaintext = Some(text.as_str());
         batch.answer_with(
@@ -801,7 +803,7 @@ async fn an_answer_of_very_many_objects_is_given_as_it_opened() {
         let entries = result.response.as_array().map(Vec::len);
         (result.custom_id.clone(), entries)
     };
-    assert_eq!(read(&results[0]), (Some("many".to_owned()), Some(761_904)));
+    assert_eq!(read(&results[0]), (Some("many".to_owned()), Some(761_915)));
     assert_eq!(read(&results[1]), (None, None));
     assert_eq!(results[1].response, Value::Null);
     assert!(results[2].custom_id.is_some());

@@ -1,6 +1,6 @@
 //! The strict reader: what is JSON, what it keeps, and what it refuses.
 
-use super::support::{text, vectors, Numbers};
+use super::support::{list, text, vectors, Numbers};
 use crate::batches::json::{
     parse, parse_opened, parse_within, Json, LoneSurrogate, MAX_COST, MAX_INTEGER, MAX_OPENED_COST,
 };
@@ -277,26 +277,52 @@ fn what_a_text_may_cost_is_bounded() {
     assert!(parse_opened(&with(140)).is_some());
 }
 
-/// A read of as many answers as a batch can have, and some 700 embeddings of 3,072 numbers
-/// each in one answer.
+/// The reads of a batch and of a Pool order with as many requests as each can have, at what
+/// the comment on the limit says of them. For the order each request has a run of its own.
 #[test]
-fn the_largest_read_and_a_long_list_of_numbers_have_room() {
-    let answer = &vectors("answers.json")["cases"][0]["answers"][0]["returned_json"];
-    let mut answer: Value = serde_json::from_str(text(answer)).unwrap();
-    for (_, value) in answer.as_object_mut().unwrap() {
-        *value = "".into(); // its members count, and not how long its ciphertext is
+fn the_largest_reads_have_room() {
+    let cases = &vectors("answers.json")["cases"];
+    for (name, lists, cost) in [
+        ("managed-x25519", &["/results"][..], 1_550_000),
+        ("pool-x25519", &["/results", "/final/kept"], 2_800_000),
+    ] {
+        let case = list(cases).iter().find(|case| case["name"] == name);
+        let read = text(&case.unwrap()["read_response_json"]);
+        let mut read: Value = serde_json::from_str(read).unwrap();
+        for place in lists {
+            let entries = read.pointer_mut(place).unwrap();
+            let mut entry = entries[0].take();
+            for (_, value) in entry.as_object_mut().unwrap() {
+                *value = "".into(); // the members count, and not how long they are
+            }
+            *entries = vec![entry; 50_000].into();
+        }
+        let read = read.to_string();
+        let within = |cost| parse_within(&read, LoneSurrogate::Refuse, cost).is_some();
+        assert!(within(cost + 1_000) && !within(cost), "{name}");
     }
-    let answers = vec![answer.to_string(); 50_000].join(",");
-    let finished = format!(r#"{{"id":"","sealed":true,"final":{{}},"results":[{answers}]}}"#);
-    let numbers = vec!["-0.0123456"; 700 * 3_072].join(",");
+}
+
+/// Some 700 embeddings of 3,072 numbers each in one answer.
+#[test]
+fn a_long_list_of_numbers_has_room() {
+    let numbers = vec!["0.5"; 700 * 3_072].join(",");
     let embeddings = format!(r#"{{"response":[{numbers}]}}"#);
-    let entries = |json: Option<Json<'_>>, name: &str| {
-        let json = json.unwrap();
-        json.member(name).and_then(Json::list).unwrap().len()
-    };
-    let finished = parse_within(&finished, LoneSurrogate::Refuse, 1_551_000);
-    assert_eq!(entries(finished, "results"), 50_000);
-    assert_eq!(entries(parse_opened(&embeddings), "response"), 700 * 3_072);
+    let embeddings = parse_opened(&embeddings).unwrap();
+    let numbers = embeddings.member("response").and_then(Json::list);
+    assert_eq!(numbers.unwrap().len(), 700 * 3_072);
+}
+
+/// As it grows, a list makes room for four entries at first and then for twice as many. In
+/// lists of one that would be most of the memory.
+#[test]
+fn a_list_that_is_read_keeps_no_spare_room() {
+    let json = read("[[0],[0,0,0,0,0]]").unwrap();
+    let room = json.list().unwrap().iter().map(|list| match list {
+        Json::List(entries) => (entries.len(), entries.capacity()),
+        _ => (0, 0),
+    });
+    assert_eq!(room.collect::<Vec<_>>(), [(1, 1), (5, 5)]);
 }
 
 /// What is taken out is there no more, and of the rest nothing has changed.

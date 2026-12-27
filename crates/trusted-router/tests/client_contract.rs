@@ -41,7 +41,7 @@ fn client(server: &MockServer) -> Client {
 
 /// A description can end in a log.
 #[test]
-fn no_description_has_an_api_key_or_what_a_header_says_in_it() {
+fn no_description_has_an_api_key_or_a_value_of_the_given_headers_in_it() {
     let private = ["for", "nobody", "else"].join(" ");
     let mut defaults = http::HeaderMap::new();
     defaults.insert("x-default", private.parse().unwrap());
