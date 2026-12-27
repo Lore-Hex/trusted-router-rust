@@ -307,6 +307,8 @@ fn error_code(error: &Error) -> c_int {
         ErrorKind::InvalidConfiguration => 11,
         ErrorKind::Attestation => 12,
         ErrorKind::OAuth => 13,
+        // No call of this interface gives it: there are none for batches here.
+        ErrorKind::SealedBatch => 14,
     }
 }
 

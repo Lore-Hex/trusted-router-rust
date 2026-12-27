@@ -1,5 +1,6 @@
 //! Typed SDK errors.
 
+use crate::batches::SealedBatchError;
 use serde_json::Value;
 use std::time::Duration;
 
@@ -35,6 +36,9 @@ pub enum ErrorKind {
     Attestation,
     /// OAuth flow failure.
     OAuth,
+    /// A sealed batch, its key or its files. [`Error::sealed_batch_error`] has
+    /// the rest.
+    SealedBatch,
 }
 
 /// Structured API failure preserving routing/provider attribution.
@@ -95,6 +99,15 @@ pub enum Error {
     /// OAuth helper failure.
     #[error("TrustedRouter OAuth error: {0}")]
     OAuth(String),
+    /// Something about a sealed batch, its key or its files.
+    #[error(transparent)]
+    SealedBatch(Box<SealedBatchError>),
+}
+
+impl From<SealedBatchError> for Error {
+    fn from(error: SealedBatchError) -> Self {
+        Self::SealedBatch(Box::new(error))
+    }
 }
 
 impl Error {
@@ -108,6 +121,7 @@ impl Error {
             Self::InvalidConfiguration(_) => ErrorKind::InvalidConfiguration,
             Self::Attestation(_) => ErrorKind::Attestation,
             Self::OAuth(_) => ErrorKind::OAuth,
+            Self::SealedBatch(_) => ErrorKind::SealedBatch,
         }
     }
 
@@ -115,6 +129,16 @@ impl Error {
     pub fn status_code(&self) -> Option<u16> {
         match self {
             Self::Api { error, .. } => Some(error.status_code),
+            Self::SealedBatch(error) => error.status_code(),
+            _ => None,
+        }
+    }
+
+    /// Returns what a sealed batch's error says: its kind, its reason, and what is
+    /// known of the batch.
+    pub fn sealed_batch_error(&self) -> Option<&SealedBatchError> {
+        match self {
+            Self::SealedBatch(error) => Some(error),
             _ => None,
         }
     }

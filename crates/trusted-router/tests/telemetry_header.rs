@@ -174,12 +174,8 @@ async fn control_plane_calls_are_never_traced() {
         .max_retries(0)
         .build()
         .unwrap();
-    assert!(client
-        .models(ModelFilters::default())
-        .await
-        .unwrap()
-        .data
-        .is_empty());
+    let models = client.models(ModelFilters::default()).await.unwrap().data;
+    assert_eq!(models.len(), 0, "{models:?}");
     assert_eq!(header_values(&server, "x-tr-client").await, vec![None]);
 }
 

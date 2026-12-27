@@ -21,10 +21,11 @@ use http::Method;
 use serde::de::DeserializeOwned;
 use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
+use std::fmt;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
-use url::Url;
+use url::{Position, Url};
 
 /// API plane selected for a request.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -36,7 +37,10 @@ pub enum Plane {
 }
 
 /// Per-call transport overrides.
-#[derive(Debug, Clone, Default)]
+///
+/// Its `Debug` form says whether an API key is set, and names the headers that you give
+/// without their values. It shows the workspace ID and the idempotency key.
+#[derive(Clone, Default)]
 pub struct CallOptions {
     /// API key override. An empty string deliberately suppresses authentication.
     pub api_key: Option<String>,
@@ -50,8 +54,73 @@ pub struct CallOptions {
     pub headers: BTreeMap<String, String>,
 }
 
+// A description can end in a log. So neither the API key nor a value of the headers that are
+// given goes into one, here and in the types below. The workspace ID and the idempotency
+// key do.
+impl fmt::Debug for CallOptions {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("CallOptions")
+            .field("api_key", &Whether(self.api_key.as_deref()))
+            .field("workspace_id", &self.workspace_id)
+            .field("idempotency_key", &self.idempotency_key)
+            .field("timeout", &self.timeout)
+            .field("headers", &Names(&self.headers))
+            .finish()
+    }
+}
+
+/// Whether there is a key, a code or the like, without a word of it. An empty API key
+/// turns authentication off.
+pub(crate) struct Whether<'a>(pub(crate) Option<&'a str>);
+
+impl fmt::Debug for Whether<'_> {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(match self.0 {
+            None => "not set",
+            Some("") => "empty",
+            Some(_) => "set",
+        })
+    }
+}
+
+/// The names of headers, or of an answer's further members.
+pub(crate) struct Names<'a, T>(pub(crate) &'a BTreeMap<String, T>);
+
+impl<T> fmt::Debug for Names<'_, T> {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.debug_list().entries(self.0.keys()).finish()
+    }
+}
+
+/// A URL up to a place in it, without the user name and the password before its host.
+fn up_to(url: &Url, place: Position) -> String {
+    let scheme = &url[..Position::BeforeUsername];
+    format!("{scheme}{}", &url[Position::BeforeHost..place])
+}
+
+/// A URL without what can be or hold a credential: user name, password, query, fragment.
+fn host_and_path(url: &Url) -> String {
+    up_to(url, Position::AfterPath)
+}
+
+/// The same for an address as it was given.
+pub(crate) fn address(given: &str) -> String {
+    Url::parse(given).map_or_else(|_| "not a URL".to_owned(), |url| host_and_path(&url))
+}
+
+/// Of a webhook's address only the scheme, the host and a port that is not the usual one,
+/// since its path can be a credential too.
+pub(crate) fn origin(given: &str) -> String {
+    let origin = |url: Url| up_to(&url, Position::BeforePath);
+    Url::parse(given).map_or_else(|_| "not a URL".to_owned(), origin)
+}
+
 /// Builder for an asynchronous [`Client`].
-#[derive(Debug, Clone)]
+///
+/// Its `Debug` form says whether an API key is set, and names the headers that you give
+/// without their values. It shows the workspace ID.
+#[derive(Clone)]
 pub struct ClientBuilder {
     pub(crate) api_key: Option<String>,
     pub(crate) api_base_url: String,
@@ -66,6 +135,28 @@ pub struct ClientBuilder {
     pub(crate) http_client: Option<reqwest::Client>,
     pub(crate) root_certificate_pems: Vec<Vec<u8>>,
     pub(crate) host_resolutions: BTreeMap<String, SocketAddr>,
+}
+
+impl fmt::Debug for ClientBuilder {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("ClientBuilder")
+            .field("api_key", &Whether(self.api_key.as_deref()))
+            .field("api_base_url", &address(&self.api_base_url))
+            .field("control_base_url", &address(&self.control_base_url))
+            .field("workspace_id", &self.workspace_id)
+            .field("timeout", &self.timeout)
+            .field("max_retries", &self.max_retries)
+            .field("regional_failover", &self.regional_failover)
+            .field("telemetry", &self.telemetry)
+            .field("telemetry_sample_rate", &self.telemetry_sample_rate)
+            .field("headers", &Names(&self.headers))
+            // Its own description has the default headers in it.
+            .field("has_http_client", &self.http_client.is_some())
+            .field("root_certificates", &self.root_certificate_pems.len())
+            .field("host_resolutions", &self.host_resolutions)
+            .finish()
+    }
 }
 
 impl Default for ClientBuilder {
@@ -193,7 +284,8 @@ impl ClientBuilder {
     /// Configure [`reqwest::redirect::Policy::none`] and avoid ambient
     /// credential defaults when those guarantees are required. Credential-free
     /// SDK operations such as status metadata and OAuth exchange continue to
-    /// use a separate SDK-owned, non-redirecting transport.
+    /// use a separate SDK-owned, non-redirecting transport. So do sealed batches:
+    /// the SDK cannot see what this client sends again.
     pub fn http_client(mut self, value: reqwest::Client) -> Self {
         self.http_client = Some(value);
         self
@@ -237,6 +329,10 @@ impl ClientBuilder {
         let http = self
             .http_client
             .unwrap_or_else(|| credential_free_http.clone());
+        let owned_transport = OwnedTransport {
+            root_certificate_pems: self.root_certificate_pems,
+            host_resolutions: self.host_resolutions,
+        };
         // The beacon reporter is plain state until the first recorded call:
         // no worker, no HTTP client, nothing on the wire (§6.2). When
         // telemetry is off there is no reporter at all.
@@ -250,10 +346,7 @@ impl ClientBuilder {
             config.success_sample_rate = self.telemetry_sample_rate;
             config.debug = std::env::var("TRUSTEDROUTER_TELEMETRY_DEBUG")
                 .is_ok_and(|value| value.trim() == "1");
-            config.transport = OwnedTransport {
-                root_certificate_pems: self.root_certificate_pems.clone(),
-                host_resolutions: self.host_resolutions.clone(),
-            };
+            config.transport = owned_transport.clone();
             let sink: Arc<dyn TelemetrySink> = Arc::new(TelemetryReporter::new(config));
             sink
         });
@@ -274,6 +367,7 @@ impl ClientBuilder {
             headers: self.headers,
             http,
             credential_free_http,
+            owned_transport: Arc::new(owned_transport),
         })
     }
 }
@@ -312,7 +406,10 @@ fn build_owned_http(
 }
 
 /// Asynchronous `TrustedRouter` SDK client.
-#[derive(Debug, Clone)]
+///
+/// Its `Debug` form says whether an API key is set, and names the headers that you give
+/// without their values. It shows the workspace ID.
+#[derive(Clone)]
 pub struct Client {
     pub(crate) api_key: Option<String>,
     pub(crate) api_base_url: Url,
@@ -335,6 +432,26 @@ pub struct Client {
     pub(crate) headers: BTreeMap<String, String>,
     pub(crate) http: reqwest::Client,
     pub(crate) credential_free_http: reqwest::Client,
+    /// What the SDK-owned transports are built from, for the ones that are built
+    /// later: those of sealed batches.
+    pub(crate) owned_transport: Arc<OwnedTransport>,
+}
+
+impl fmt::Debug for Client {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let api_base_urls: Vec<_> = self.api_base_urls.iter().map(host_and_path).collect();
+        formatter
+            .debug_struct("Client")
+            .field("api_key", &Whether(self.api_key.as_deref()))
+            .field("api_base_urls", &api_base_urls)
+            .field("control_base_url", &host_and_path(&self.control_base_url))
+            .field("workspace_id", &self.workspace_id)
+            .field("timeout", &self.timeout)
+            .field("max_retries", &self.max_retries)
+            .field("telemetry", &self.telemetry)
+            .field("headers", &Names(&self.headers))
+            .finish_non_exhaustive()
+    }
 }
 
 impl Client {

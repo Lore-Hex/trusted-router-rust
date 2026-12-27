@@ -9,9 +9,9 @@
 Official Rust SDK and stable C ABI for [TrustedRouter](https://trustedrouter.com).
 
 It supports async and blocking Rust, Chat Completions, Responses, Messages,
-embeddings, streaming, routing filters, orchestration primitives, OAuth credit
-delegation, billing and observability controls, and Google Confidential Space
-attestation verification.
+embeddings, streaming, end-to-end encrypted batches, routing filters,
+orchestration primitives, OAuth credit delegation, billing and observability
+controls, and Google Confidential Space attestation verification.
 
 ## Install
 
@@ -122,10 +122,416 @@ assert_eq!(tool["type"], "trustedrouter:advisor");
 Named orchestration models, including Socrates, Prometheus, Zeus, and Athena,
 are ordinary model IDs and do not require SDK-specific methods.
 
-## Batches
+## Encrypted batches
 
-This SDK has no calls for batches. The Python, JavaScript and Go SDKs create and
-read encrypted batches: see [the batch guide](https://trustedrouter.com/docs/batch).
+`client.batches()` sends many requests as one job, for the gateway's four batch
+endpoints: `/v1/chat/completions`, `/v1/responses`, `/v1/messages` and
+`/v1/embeddings`. The first three also take [sealed Pool orders](#sealed-pool-orders).
+A batch is **sealed** unless you ask for an unsealed one.
+
+Sealed batches are end-to-end encrypted. The library encrypts each request on your
+machine. The gateway's attested enclave sends it, encrypted, to a confidential
+provider, and each answer comes back encrypted to a key that only you hold.
+
+While the gateway does not take sealed batches from your account, a new `create` ends
+with the outcome `NotTaken` when its first attempt is told so. After an earlier attempt,
+and for a stored body that is sent again, the same answer settles nothing (the outcome
+`Uncertain`, below).
+
+Every batch says how it is protected, in its `sealed` field:
+
+- `sealed: true`: each request is encrypted on your machine to the gateway's
+  sealing key. The checks below establish that when the key's attestation token
+  was minted, an enclave running an image on the signed custody list held the
+  key's private half. Each answer comes back signed by the key's epoch and
+  encrypted to a result key: one that the library makes on your machine, or one
+  that you pass in with `result_key` and keep elsewhere. Its public half goes to the
+  gateway in the batch's header; its private half is never sent.
+- `sealed: false`: an unsealed batch, encrypted at rest using the cloud key
+  service. Its answers are not sealed to you.
+- `provider_native: true`: an unsealed batch that was uploaded to a model provider
+  as a file to get the provider's batch price. Never set on a sealed batch.
+
+**Who holds the sealing key.** Its private half exists only inside attested gateway
+enclaves, and one enclave hands it only to another whose image is on the custody
+list. So nobody, the operator included, can read a sealed batch without first
+publishing a gateway release that does it. If every enclave that holds the key stops,
+the key is gone, and a batch that has not finished cannot be (the outcome `KeyLost`,
+below).
+
+**By default, each sealed request goes to a confidential provider.** It runs the model on
+verified hardware and keeps nothing. The
+[model list](https://trustedrouter.com/models?filter=confidential) shows which models
+have one. If none of them can run a request's model, that request's answer is an error,
+and nothing is charged for it. For now, Privatemode gets no sealed request, and NEAR AI
+gets none for GLM 5.3 Flash.
+
+To allow other providers, set `provider.min_privacy` in the request's body:
+`"provider": {"min_privacy": "zdr"}` allows any that keeps nothing, and `"open"` in its
+place allows any at all. If a request goes to a provider that is not confidential, that
+provider sees the request and its answer, and TrustedRouter may be able to see them
+through its account with that provider. An embeddings request may set no other provider
+preference, and a sealed Pool order takes none.
+
+**What stays visible.** The gateway's operator sees what prices and routes the
+requests, as with any other call: the API key that owns the batch, the endpoint, the
+number of requests and their sizes, the timing, and for each request its model and
+fallback models, its service tier, the names of the parameters that it uses, its kinds
+of input (text or images, say), its routing wishes, the provider that was chosen, and
+the estimated and counted tokens.
+
+**Making a new sealed batch needs the feature `sealed-batches`.** It is off unless you
+turn it on, since it brings the packages that check the Sigstore signature of the
+custody list. All other calls work without it: opening a job, following it, reading its
+answers, sending a stored batch again, and unsealed batches.
+
+```text
+[dependencies]
+trusted-router = { version = "0.6", features = ["sealed-batches"] }
+serde_json = "1"
+```
+
+With the feature on, `rustls` has a second cryptography provider in your program,
+`aws-lc-rs` beside `ring`. The SDK is ready for that. But where your own code makes a
+`rustls` configuration, it has to name its provider, or install one for the whole
+process with `CryptoProvider::install_default`: `rustls` does not choose between two,
+and panics.
+
+```rust,no_run
+use futures_util::TryStreamExt;
+use serde_json::json;
+use std::time::Duration;
+use trusted_router::{BatchRequest, Client, NewSealedBatch};
+
+# async fn run() -> trusted_router::Result<()> {
+let client = Client::new(std::env::var("TRUSTEDROUTER_API_KEY").unwrap())?;
+let batches = client.batches();
+let body = json!({"messages": [{"role": "user", "content": "hi"}]});
+let batch = NewSealedBatch::new(
+    "/v1/chat/completions",
+    "meta-llama/llama-3.3-70b-instruct",
+    [BatchRequest::new("a", body)],
+    "orders-2026-12.sealed.json", // the job is kept here
+);
+let job = batches.create(batch).await?;
+job.wait(Duration::from_secs(26 * 3600)).await?; // up to 25 hours for the job, and time to poll
+let mut results = job.results(); // verified and opened, in request order
+while let Some(result) = results.try_next().await? {
+    println!("{:?} {} {}", result.custom_id, result.response, result.error);
+}
+
+// Later, in another process:
+let again = batches.open("orders-2026-12.sealed.json").await?;
+# let _ = again;
+# Ok(()) }
+```
+
+`BlockingClient::batches()` has the same calls for programs without an async runtime.
+Its `results()` is an iterator.
+
+**The job file is the job.** `create` writes it, and the sealed body beside it
+(`orders-2026-12.sealed.body`), before it sends the batch. For a result key that
+the library made, it holds the key's private seed in the clear: whoever has the
+file can read the answers, and without it nobody can. Keep it where your secrets
+live; the library never prints the seed and never puts it in an error. For a key
+that you pass in with `result_key`, the job file keeps only its name and public half.
+On Linux and macOS the library makes both files with mode 0600, for you alone. Windows
+does not keep that mode: there they take the access rules of their folder, so keep
+them in a folder only you can read. An interrupted write or a failed cleanup can leave
+temporary files in the job's folder, even if the job file never got its name. When you
+clear the seed, look for every file like `.orders-2026-12.sealed.json.<hex>.tmp`: each
+can hold all that the job file holds, the seed too. The Python, JavaScript and Go
+clients use the same job file, so a job with an X25519 result key, as every job made
+here has, can be handed from one client to another.
+
+Let one program at a time work on a job file: nothing locks it. Each change starts from
+what the file says just before, so what another program saves at that very moment can
+be lost.
+
+Before it sends the batch, `create` syncs the folder of the files to its disk. If
+that fails, the call does not send the batch (`folder_not_synced`). The anonymous
+requests for the sealing key and its evidence can have gone out by then. Once the
+batch has been sent, a folder that cannot be synced ends nothing: a crash could then
+bring back the earlier job file, which says less and nothing that is wrong. Where the
+system has no such sync, as on Windows, `create` goes on.
+
+A file system without hard links can be left with an empty file at one of the two
+names, when a process ends while its `create` puts the files in place. A call that is
+given the path of an empty job file says so (`job_file_empty`), whether or not there is
+a body beside it. To a job that was open before, it is no job file any more
+(`job_file_invalid`). An empty body alone is noticed by a new `create` only: to other
+calls with that path there is no job file (`job_file_missing`). What an empty file means
+only you can know. If a new batch was being made at that name when its process ended,
+and nothing else has touched the file, nothing of that batch was sent, and both names
+can go. If the file may ever have held a job (a copy that broke off, a disk that was
+full, a name used before), keep both files and look for a copy first.
+
+What each call checks before it returns anything:
+
+- `create` gives the job once something that the key's epoch signed for the batch has
+  verified (its receipt, as a rule), and the job file says `accepted`.
+- `refresh()` of a running job checks the receipt in the answer, and
+  `receipt_verified` says whether it verified. `status` and `request_counts` are as the
+  gateway says them: they are not signed, and nothing checks them. Once the job has
+  ended, the signed final summary alone is checked, and `status` is the summary's.
+  Use `summary.count`, `summary.completed` and `summary.failed` for verified counts.
+- `wait(timeout)` gives a status only once a final summary has verified. Like
+  `refresh()` it does not say whether the set of answers is complete.
+- `results()` gives no answer until the summary and the whole set of answers have
+  passed their checks; each answer is opened as it is given.
+- `verify(saved)` makes those checks, without the network, on the answer to a read
+  that you saved as it came.
+
+A create is sent again, the same bytes, while its outcome is not known and another
+attempt fits in the time: 300 seconds for a create (`timeout`) and 60 for a read
+(`with_read_timeout`) unless you say otherwise. That is so after no answer, a `429`, a
+`5xx`, a `200` or `202` without a receipt that verifies, and some `409` answers: one with
+a body over 4,096 bytes, one without an error code that the library can read, one with
+the code `sealing_key_unknown`, and one with the code `sealing_key_expired` in which no
+refusal verifies. Any other `409` ends the create. After a refusal that verifies, the
+library first looks for the batch by its ID, since an earlier attempt may have got
+through.
+
+The time of a call stops neither its first attempt nor one that is under way. What
+bounds an attempt is the client's own `ClientBuilder::timeout`, 120 seconds unless you
+set another, within which the body has to be sent and an answer to begin: give more for
+large batches over a slow connection.
+
+The library never seals the same requests a second time by itself. If the outcome
+stays unknown, the error's outcome is `Uncertain`: **the batch may exist**, and the
+library removes neither file. Then
+
+- `create(StoredSealedBatch::new(job_file))` sends the stored body again, or looks for
+  the batch by its ID if that body is gone,
+- `refresh()` of the opened job looks for the batch, or
+- `NewSealedBatch::replaces(old_job_file)` seals the requests again, knowing
+  that a second batch may then run and be charged beside the first.
+
+An error of the job file or of the system (the kinds `JobFile` and `System`) can also
+come after the batch was sent, when its answer could not be saved. Then too the batch
+may exist.
+
+Dropping a call's future ends the call, whatever it waits for, and the library starts no
+further request for it. What it has begun to do with the files is still carried on. If
+there is a job file afterwards, a create from it goes on with the job, whose body may
+have gone out already.
+
+A sealed batch is made and read with the client's API key, which has to be the same one
+for both, and at the host that the client was made with: no request moves to an
+[alias domain](#domain-failover). Sealed batches have connections of the SDK's own. A
+client that you gave to `ClientBuilder::http_client` takes no part in them, since the
+SDK cannot see what such a client sends again.
+
+What goes wrong with a sealed batch is an `Error::SealedBatch`. It has a `reason()`
+that is stable, and a `kind()`: `SealingKey` (nothing was sealed), `Create` and `Read`,
+each with an `outcome()`, `Check`, and so on. An answer of the gateway that nothing
+signs is named by its code and never quoted. A request that is not valid is named by
+the signed detail that the gateway sealed to you (the outcome `Rejected`): its message
+can quote from your request, so treat it as private, and log the `reason()` alone. A
+client with which no sealed call can go out (its base URL has a user name in it, say)
+gives an `Error::InvalidConfiguration`.
+
+**Save finished results before the deadline.** A finished batch is served for 28
+days from `ended_at` in the signed summary, and a Pool order for 25. After that a read
+ends with the outcome `Expired`, and once storage has removed the batch, `NotFound`. If
+it is `KeyLost`, keep the job file private and contact support with the batch ID to ask
+for a refund.
+
+Before it seals, a new `create` checks the sealing key, in six steps:
+
+1. The answer to `GET /sealing-key`. The library asks for it uncompressed, and takes
+   at most 1 MiB. It does not unpack an answer that comes compressed all the same, so
+   that one is refused.
+2. Its attestation token: Google's signature, the issuer, the audience, its times,
+   and the claims of a production Confidential Space.
+3. The token's binding of the exact bytes of the key document.
+4. A custody list from `trust.trustedrouter.com` or its mirror
+   `trust.quill.lorehex.co`. At least one host's list must verify against that same
+   host's Sigstore bundle, and the newest one that does and is within its times is
+   used. After a newer list an older one is refused. That history belongs to one
+   process: a new one starts with its own.
+5. The image that the token names is on that list.
+6. The epoch's seal window, with a minute to spare.
+
+Right before the encapsulation the clock is read again and every rule that time can
+change is applied once more, and again right after it. If that decision fails, the
+key is fetched and checked once more, except when two lists of one time differ:
+another look may show only one of them. Unless every check passes, `create` gives an
+error of the kind `SealingKey` with its `step()` and `reason()`: it seals nothing,
+publishes neither file and sends no batch. An empty file under a private name can stay
+when it cannot be removed. Without the feature `sealed-batches` it refuses at step 4
+(`sigstore_missing`), before anything is fetched. At step 6 `no_preferred_epoch` means
+that the gateway offers no key to seal to just now, so try again later.
+
+Google's key set and the lists are fetched on connections of their own, which take no
+proxy from the environment. Their certificates are checked against the authorities that
+are compiled into the SDK, whatever features of `reqwest` your program turns on. The
+Sigstore root is updated from `tuf-repo-cdn.sigstore.dev`, at the first check and then
+at the first one after 12 hours, or after 10 minutes when an update failed. Until one
+succeeds, the root that ships with the package `sigstore-trust-root` is used. The update
+takes no proxy from the environment either, and the certificate of its connection is
+checked against the authorities of your system. What it brings counts only when keys
+that the shipped root leads to have signed it.
+
+Encrypted batches have these limits in this client:
+
+- **X25519 only.** The answers and requests have no protection against a later
+  quantum computer. The Python and Go clients can also use the X-Wing suite. A job
+  file of theirs that holds the private seed of an X-Wing result key cannot be
+  opened here at all, not even for the job's state (the kind `SuiteUnavailable`):
+  read such a job with the client that made it. Where that key is kept elsewhere,
+  the job can be followed and verified here, but its answers cannot be opened.
+- **No orchestration models**, such as Fusion or an advisor
+  (`sealed_model_unavailable`). A request whose body asks for one, or for web
+  search, fails and is not charged. In a Pool order, `create` refuses the batch.
+- **Complete results only**, and no deletion by the owner. A read brings the whole
+  set of answers, which is held in memory while it is checked.
+- **50,000 requests and 10 MiB** in one batch at most. The 10 MiB are the sealed
+  body's, which is about 7.5 MiB of requests.
+- **500 arrays and objects in one another** at most in a request. In what it reads, the
+  library takes 127 of them, and 4,000,000 values (16,000,000 in an answer that it
+  opened), where an object counts as 21 and each member's name as 1. An answer with more
+  has no `response`, `error` or `custom_id`; its `plaintext` is whole.
+- The C interface has no calls for batches.
+
+Unsealed batches use the plain batch API, and need none of this. The library sends such
+a create once, and to the host that the client was made with. An error after that does
+not show that there is no batch. These are ordinary calls of the client. Its base URL is
+taken as it is, a user name in it too. An HTTP client of your own does with them what it
+does with others (it may follow a redirect, say), and an `Authorization` header that you
+set counts only when the client was given no API key.
+
+```rust,no_run
+use serde_json::json;
+use trusted_router::{BatchRequest, Client, UnsealedBatch};
+
+# async fn run() -> trusted_router::Result<()> {
+# let client = Client::new("sk-tr-example")?;
+let batches = client.batches();
+let body = json!({"messages": [{"role": "user", "content": "hi"}]});
+let batch = UnsealedBatch::new(
+    "/v1/chat/completions",
+    "meta-llama/llama-3.3-70b-instruct",
+    [BatchRequest::new("a", body)],
+);
+let made = batches.create_unsealed(batch).await?;
+let id = made["id"].as_str().unwrap_or_default();
+println!("{:?}", batches.retrieve_unsealed(id).await?);
+# Ok(()) }
+```
+
+### Sealed Pool orders
+
+With a `pool`, a sealed batch is an end-to-end encrypted order in TrustedRouter's
+Pool: it waits for capacity at your price, and runs on confidential providers only. The
+[Pool page](https://trustedrouter.com/docs/pool#sealed-pool) has all the terms, and
+says what a Pool batch may contain. For a request that it may not contain, `create`
+refuses the whole batch. If the signed detail can be opened, the error has the outcome
+`Rejected` and the request's `index()`. A result key that you keep elsewhere has to be
+passed again for that when a stored body is sent.
+
+```rust,no_run
+use futures_util::TryStreamExt;
+use serde_json::json;
+use std::time::Duration;
+use trusted_router::{BatchPoolTerms, BatchRequest, Client, NewSealedBatch};
+
+# async fn run() -> trusted_router::Result<()> {
+# let client = Client::new("sk-tr-example")?;
+let messages = json!([{"role": "user", "content": "hi"}]);
+let order = NewSealedBatch::new(
+    "/v1/chat/completions", // or /v1/responses, or /v1/messages
+    "professional",         // the grade: advanced, professional or efficient
+    [BatchRequest::new("a", json!({"messages": messages, "max_tokens": 512}))],
+    "summary.sealed.json",
+)
+.pool(BatchPoolTerms::new("85%", "4h").on_deadline("cancel"));
+let job = client.batches().create(order).await?;
+// The order runs for at most 4 + 25 hours.
+let ended = job.wait(Duration::from_secs(30 * 3600)).await?;
+let cost = ended.summary.map(|summary| summary.usage.cost_microdollars);
+println!("{:?} {cost:?}", ended.status);
+let mut results = job.results(); // each has a response or an error
+while let Some(result) = results.try_next().await? {
+    println!("{:?} {} {}", result.custom_id, result.response, result.error);
+}
+# Ok(()) }
+```
+
+For now the gateway takes these terms. The library sends them as you give them:
+
+- `max_price` is a percentage of the grade's index, from `"0.01%"` to `"10000%"`.
+- `finish_within` is from 60 seconds to three days (`"90s"` or `"3d"`, say), and not
+  `"instant"`. It counts from when the order is placed, which can be up to an hour
+  after the create.
+- `on_deadline` has to be given, as `"cancel"`. Left out, it means `"spot"`, which a
+  sealed order cannot have. At the deadline the gateway asks for the order to be
+  cancelled, and nothing runs at the ordinary price. What was matched before the order
+  closed can still run and be charged.
+- `min_privacy` is `"confidential"`, or left out.
+
+Terms without a valid form (an empty value, say) end `create` with the kind `Format`
+before anything is sealed or sent; `create_unsealed` sends its terms as you give them,
+for the gateway to judge. A term that the gateway does not take ends `create` with an
+error whose `param()` names it (`pool.on_deadline`, say). The terms are part of what was
+sealed: to change one, create a new batch with a new job file.
+
+When the error's `reason()` is `sealed_pool_unavailable` and its `param()` is `pool`, the
+gateway instance that answered takes no sealed Pool orders from your account now. If the
+job file already has an acceptance, `create` gives the job instead. If the library knows
+that the body may have been sent before, the outcome is `Uncertain`: the earlier sending
+may have been accepted, so `refresh()` the job first, once no other call is working on
+its job file. (When the reason is `bad_request`, `pool` is about the form of the block.)
+
+The results come at the end, all together. With an active API key, and unless the
+sealing key or an answer was lost or the time for reading is over, `wait()` gives the
+status whichever way the order ends, and `results()` has a signed answer for every
+request:
+
+- `completed`: every request has its answer, which can still be an error.
+- `expired`: when the job was ended, at least one request had no kept answer. Each of
+  these gets the error `batch_item_not_run`. A request that was never matched is not
+  charged. In rare cases a request ran and was charged, and its answer was lost: a
+  charge can then be given back (below).
+- `failed`: the gateway recorded a refusal, and every request gets the code of that
+  refusal: `pool_insufficient_balance` if it was for too little credit,
+  `key_window_limit_exceeded` if it was for a daily, weekly or monthly limit of the key,
+  `key_limit_exceeded` if it was for the key's total limit. `create` checks none of
+  these. The daily, weekly and monthly limits are checked before the total one, so you
+  get their code even if the hold (below) is above what is left of both. If the gateway
+  first records that the time to place the order is over (one hour from the create, or
+  `finish_within` if that is shorter), the job ends as `expired`. None of this costs
+  anything.
+
+An order runs for at most `finish_within` and 25 hours, counted from the create. The
+summary normally comes right after the order's end, and later if the gateway was
+interrupted. When `wait()` runs out of time, call it again on the same job.
+
+To try again, seal only the requests that you still need, as a new batch with a new
+job file. What was charged already can be charged again.
+
+The worst case at your `max_price` is held from your credits when the order is
+placed. You are charged for the tokens that ran, at the price of the round that ran
+them, and the rest of the hold is released when the order is final. Disabling the
+API key does not cancel an order, but `refresh()`, `wait()` and `results()` can then
+fail.
+
+What stays visible to TrustedRouter is as for every sealed batch (above). Besides
+that, the exchange, which matches the orders, sees the grade, your `max_price` and
+`finish_within`, and for each request the length of its body in bytes and its output
+cap. It never sees the requests. For now, Privatemode gets none.
+
+Save the results early. Reading ends 25 days after `ended_at`, and `ended_at` can lie
+before you could first read them.
+
+Within a year after the create, the workspace's owner can ask support to give a charge
+back as credit, which comes once the order is final. If a request that was charged has
+an error as its answer, send the batch ID and the `index` of every request whose answer
+is an error. Pool does not charge each request by itself, so the amount is agreed with
+you. If the results could not be read in the time for reading, because the sealing key
+was lost, an answer is gone for good, or the results came only when that time was over,
+the batch ID is enough, and the whole charge is given back. One read that broke off does
+not show that an answer is gone. Never send the job file, a key or any content.
 
 ## Two API planes
 

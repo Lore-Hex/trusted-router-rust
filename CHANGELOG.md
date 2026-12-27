@@ -1,5 +1,48 @@
 # Changelog
 
+## 0.6.0
+
+### Added
+
+- **Encrypted batches.** `Client::batches` makes, follows and opens batches that are
+  sealed on your machine: `create`, `open`, and the job's `state`, `refresh`, `wait`,
+  `results` and `verify`. Sealed batches are end-to-end encrypted. The library checks
+  the gateway's sealing key, writes the job file and the sealed body, and only then
+  sends the batch. It gives no answer before the signed summary and the whole set of
+  answers have passed their checks. Job files with an X25519 result key can be handed to
+  the Python, JavaScript and Go SDKs and taken from them.
+- **Sealed Pool orders**: `NewSealedBatch::pool` with `BatchPoolTerms`.
+- **Unsealed batches**: `Batches::create_unsealed` and `Batches::retrieve_unsealed`.
+- `BlockingClient::batches` has the same calls, with an iterator of results.
+- The feature `sealed-batches`, which is off by default. Making a new sealed batch
+  needs it, since it brings the packages that check the Sigstore signature of the
+  custody list. Every other call works without it. With the feature on, `rustls` has
+  two cryptography providers in your program, so code of your own that makes a `rustls`
+  configuration has to name one.
+- `Error::SealedBatch` with a `SealedBatchError`, `ErrorKind::SealedBatch`, and
+  `Error::sealed_batch_error`. The C ABI's error kinds get the number 14 for it.
+
+### Changed
+
+- **Breaking:** `Error` and `ErrorKind` have a new variant. A `match` without a
+  wildcard arm needs an arm for it.
+
+### Fixed
+
+- The `Debug` forms of `Client`, `ClientBuilder`, `CallOptions` and `BlockingClient` no
+  longer show the API key and the values of the headers that you give, only whether there
+  is a key and the headers' names. They show the workspace ID and the idempotency key as
+  before.
+- The `Debug` forms of the sign-in types no longer show the delegated key, the code, the
+  verifier, the state and who signed in: `OAuthPkcePair`, `OAuthAuthorizeOptions`,
+  `OAuthAuthorization`, `OAuthKeyExchangeRequest`, `OAuthKeyExchangeResponse`,
+  `OAuthCallback`, `OAuthLoopbackOptions` and `OAuthLoopback`. They show the challenge,
+  which does not tell the verifier with `S256`, the one method that this SDK makes.
+- The `Debug` forms of `AttestationVerificationOptions` and `DocumentVerificationOptions`
+  no longer show the HTTP client that you give, whose default headers can be credentials.
+  That of `BroadcastDestination` shows of the endpoint only the scheme, the host and a
+  port that is not the usual one.
+
 ## 0.5.3
 
 - The README and `PARITY.md` say that this SDK has no calls for batches, and that

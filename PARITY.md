@@ -9,6 +9,9 @@ and Java SDKs. The table is a release gate, not a roadmap claim.
 | Responses | create, SSE lifecycle stream, input token count | Complete |
 | Anthropic Messages | `messages` | Complete |
 | Embeddings | `embeddings` | Complete |
+| Sealed batches | `batches().create`, `open`, and the job's `state`, `refresh`, `wait`, `results`, `verify`; X25519; outside result keys | Complete; a new batch needs the feature `sealed-batches` |
+| Sealed Pool orders | `NewSealedBatch::pool` | Complete, as above |
+| Unsealed batches | `create_unsealed`, `retrieve_unsealed` | Complete |
 | Models | typed list and open-weight, jurisdiction, region filters | Complete |
 | Providers and regions | typed lists | Complete |
 | Credits and activity | typed envelopes | Complete |
@@ -24,13 +27,22 @@ and Java SDKs. The table is a release gate, not a roadmap claim.
 | Reliability | retry, jitter, timeouts, idempotency, apex failover | Complete |
 | Attestation | signature and complete production claim policy; document-only verification; reported binding level | Complete |
 | Client telemetry | `x-tr-client` header channel, contract v1 | Complete |
-| Blocking Rust | endpoint and callback facade | Complete |
+| Blocking Rust | endpoint and callback facade, batches with an iterator of results | Complete |
 | C/C++ | stable C ABI, JSON calls, Chat, Responses, SSE callback | Complete |
 
 ## Intentional boundaries
 
-- Batches are not part of this SDK. The Python, JavaScript and Go SDKs create and
-  read encrypted batches.
+- The C ABI has no calls for batches. Its error kinds keep a number for what a sealed
+  batch can say, so that the numbers of the others never move.
+- Sealed batches use the X25519 suite only. The Python and Go SDKs also have X-Wing,
+  which needs ML-KEM-768. A job file with an X-Wing seed does not open here; one that
+  names an outside X-Wing key can be followed and verified.
+- Partial results and deletion are not part of this version, and there is no
+  command-line program.
+- Sealed calls never go through a reqwest client that the application gives, and the
+  library moves no call for a batch to an alias domain. Telemetry sees nothing of
+  batches, sealed or not: no `x-tr-client` header, no recorder. Unsealed calls do go
+  through such a client, with its redirects and default headers, like ordinary ones.
 - Stateful Responses operations remain server-classified compatibility errors.
 - Rust cannot portably extract a TLS exporter from an arbitrary caller-supplied
   Reqwest client. Full channel-bound verification therefore accepts the live

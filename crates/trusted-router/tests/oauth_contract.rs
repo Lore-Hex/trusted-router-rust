@@ -12,9 +12,12 @@
     reason = "Integration test helpers are not public SDK API"
 )]
 
+use serde_json::json;
+use std::fmt::Debug;
 use trusted_router::{
-    create_pkce_pair, random_oauth_state, Client, OAuthAuthorizeOptions, OAuthLoopback,
-    OAuthLoopbackOptions,
+    create_pkce_pair, random_oauth_state, CallOptions, Client, OAuthAuthorization,
+    OAuthAuthorizeOptions, OAuthCallback, OAuthKeyExchangeRequest, OAuthKeyExchangeResponse,
+    OAuthLoopback, OAuthLoopbackOptions, OAuthPkcePair,
 };
 
 #[test]
@@ -26,6 +29,130 @@ fn pkce_and_state_are_url_safe_and_deterministic_when_requested() {
     let state = random_oauth_state();
     assert!(state.len() >= 32);
     assert!(!state.contains('='));
+}
+
+/// What stands here for every key, code, verifier and state, and for who signed in.
+fn mark() -> String {
+    ["for", "nobody", "else"].join("-")
+}
+
+/// A description can end in a log. It has these parts, and nothing of the mark.
+fn shows(value: &dyn Debug, parts: &[&str]) {
+    for shown in [format!("{value:?}"), format!("{value:#?}")] {
+        assert!(!shown.contains("nobody"), "{shown}");
+        for part in parts {
+            assert!(shown.contains(part), "{part}: {shown}");
+        }
+    }
+}
+
+fn marked_options() -> OAuthAuthorizeOptions {
+    let mark = mark();
+    OAuthAuthorizeOptions {
+        callback_url: format!("http://user:{mark}@localhost:3000/back?x={mark}#{mark}"),
+        code_challenge: "challenge".to_owned(),
+        code_challenge_method: None,
+        key_label: Some("desktop".to_owned()),
+        limit: None,
+        usage_limit_type: None,
+        expires_at: None,
+        spawn_agent: None,
+        spawn_cloud: None,
+        state: Some(mark),
+    }
+}
+
+#[tokio::test]
+async fn no_description_of_a_sign_in_shows_a_verifier_or_a_state() {
+    let options = marked_options();
+    shows(
+        &options,
+        &["state: set", "\"http://localhost:3000/back\"", "desktop"],
+    );
+    let pkce = OAuthPkcePair {
+        code_verifier: mark(),
+        ..create_pkce_pair(None)
+    };
+    shows(&pkce, &["code_verifier: set", &pkce.code_challenge]);
+    let client = Client::builder()
+        .control_base_url(format!("http://user:{}@127.0.0.1:1/v1/", mark()))
+        .telemetry(false)
+        .build()
+        .unwrap();
+    let authorization = OAuthAuthorization {
+        url: client.oauth_authorize_url(options).unwrap(),
+        pkce,
+        state: mark(),
+    };
+    assert!(authorization.url.as_str().contains(&mark()));
+    shows(
+        &authorization,
+        &["state: set", "\"http://127.0.0.1:1/v1/auth\"", "pkce: "],
+    );
+    let expected = OAuthLoopbackOptions {
+        port: 0,
+        expected_state: Some(mark()),
+        ..OAuthLoopbackOptions::default()
+    };
+    shows(&expected, &["expected_state: set", "path: \"/callback\""]);
+    let listener = OAuthLoopback::bind(expected).await.unwrap();
+    shows(&listener, &["expected_state: set", "path: \"/callback\""]);
+}
+
+#[test]
+fn no_description_of_a_sign_in_shows_a_code_a_key_or_a_person() {
+    let request = OAuthKeyExchangeRequest {
+        code: mark(),
+        code_verifier: Some(mark()),
+        code_challenge_method: None,
+        call_options: CallOptions {
+            api_key: Some(mark()),
+            ..CallOptions::default()
+        },
+    };
+    shows(
+        &request,
+        &["code: set", "code_verifier: set", "api_key: set"],
+    );
+    let response: OAuthKeyExchangeResponse = serde_json::from_value(json!({
+        "key": mark(), "user_id": mark(), "identity": { "sub": mark(), "email": mark() },
+        "data": { "name": mark() }, "later": mark(),
+    }))
+    .unwrap();
+    let parts = [
+        "key: set",
+        "user_id: set",
+        "has_identity: true",
+        "has_data: true",
+        "\"later\"",
+    ];
+    shows(&response, &parts);
+    let callback = OAuthCallback {
+        code: mark(),
+        state: Some(mark()),
+    };
+    shows(&callback, &["code: set", "state: set"]);
+    let without = OAuthCallback {
+        code: String::new(),
+        state: None,
+    };
+    shows(&without, &["code: empty", "state: not set"]);
+}
+
+/// An application can have a scheme of its own.
+#[test]
+fn a_callback_url_is_described_without_its_query_whatever_its_scheme_is() {
+    for (given, shown) in [
+        ("com.example.app:/back?state=x", "\"com.example.app:/back\""),
+        ("example://back?state=x", "\"example://back\""),
+        ("back?state=x", "\"not a URL\""),
+    ] {
+        let options = OAuthAuthorizeOptions {
+            callback_url: given.to_owned(),
+            ..marked_options()
+        };
+        shows(&options, &[shown]);
+    }
 }
 
 #[test]

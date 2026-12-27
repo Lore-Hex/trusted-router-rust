@@ -1,6 +1,6 @@
 //! OAuth credit delegation helpers with PKCE and loopback callbacks.
 
-use crate::client::{CallOptions, Client};
+use crate::client::{address, CallOptions, Client, Names, Whether};
 use crate::{Error, Result};
 use base64::Engine;
 use http::Method;
@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
+use std::fmt;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
@@ -17,8 +18,15 @@ use url::Url;
 /// Default loopback port allow-listed by `TrustedRouter`.
 pub const DEFAULT_OAUTH_LOOPBACK_PORT: u16 = 3000;
 
+// A description can end in a log. So the types below say whether they hold a key, a code, a
+// verifier, a state or something of a person, and show nothing of it. An address is shown
+// without its query, which can have the state in it. The challenge is shown: it does not tell
+// the verifier with S256, the one method that this SDK makes.
+
 /// PKCE verifier and S256 challenge.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+///
+/// Its `Debug` form does not show the verifier.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OAuthPkcePair {
     /// Secret verifier retained by the client.
     pub code_verifier: String,
@@ -28,8 +36,22 @@ pub struct OAuthPkcePair {
     pub code_challenge_method: String,
 }
 
+impl fmt::Debug for OAuthPkcePair {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("OAuthPkcePair")
+            .field("code_verifier", &Whether(Some(&self.code_verifier)))
+            .field("code_challenge", &self.code_challenge)
+            .field("code_challenge_method", &self.code_challenge_method)
+            .finish()
+    }
+}
+
 /// Options used to build an OAuth authorization URL.
-#[derive(Debug, Clone)]
+///
+/// Its `Debug` form does not show the state. Of the callback URL it shows the host and the
+/// path.
+#[derive(Clone)]
 pub struct OAuthAuthorizeOptions {
     /// Loopback or application callback URL.
     pub callback_url: String,
@@ -53,8 +75,29 @@ pub struct OAuthAuthorizeOptions {
     pub state: Option<String>,
 }
 
+impl fmt::Debug for OAuthAuthorizeOptions {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("OAuthAuthorizeOptions")
+            .field("callback_url", &address(&self.callback_url))
+            .field("code_challenge", &self.code_challenge)
+            .field("code_challenge_method", &self.code_challenge_method)
+            .field("key_label", &self.key_label)
+            .field("limit", &self.limit)
+            .field("usage_limit_type", &self.usage_limit_type)
+            .field("expires_at", &self.expires_at)
+            .field("spawn_agent", &self.spawn_agent)
+            .field("spawn_cloud", &self.spawn_cloud)
+            .field("state", &Whether(self.state.as_deref()))
+            .finish()
+    }
+}
+
 /// Complete values needed to begin and finish an OAuth flow.
-#[derive(Debug, Clone, PartialEq, Eq)]
+///
+/// Its `Debug` form shows neither the verifier nor the state. Of the URL it shows the host
+/// and the path.
+#[derive(Clone, PartialEq, Eq)]
 pub struct OAuthAuthorization {
     /// Browser authorization URL.
     pub url: Url,
@@ -64,8 +107,21 @@ pub struct OAuthAuthorization {
     pub state: String,
 }
 
+impl fmt::Debug for OAuthAuthorization {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("OAuthAuthorization")
+            .field("url", &address(self.url.as_str()))
+            .field("pkce", &self.pkce)
+            .field("state", &Whether(Some(&self.state)))
+            .finish()
+    }
+}
+
 /// OAuth key exchange request.
-#[derive(Debug, Clone, Serialize)]
+///
+/// Its `Debug` form shows neither the code nor the verifier.
+#[derive(Clone, Serialize)]
 pub struct OAuthKeyExchangeRequest {
     /// Authorization code from the callback.
     pub code: String,
@@ -80,8 +136,23 @@ pub struct OAuthKeyExchangeRequest {
     pub call_options: CallOptions,
 }
 
+impl fmt::Debug for OAuthKeyExchangeRequest {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("OAuthKeyExchangeRequest")
+            .field("code", &Whether(Some(&self.code)))
+            .field("code_verifier", &Whether(self.code_verifier.as_deref()))
+            .field("code_challenge_method", &self.code_challenge_method)
+            .field("call_options", &self.call_options)
+            .finish()
+    }
+}
+
 /// OAuth key exchange response.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+///
+/// Its `Debug` form shows neither the key nor whose it is. Of the further fields it shows
+/// the names.
+#[derive(Clone, Serialize, Deserialize)]
 pub struct OAuthKeyExchangeResponse {
     /// One-time delegated `TrustedRouter` key.
     pub key: String,
@@ -97,6 +168,19 @@ pub struct OAuthKeyExchangeResponse {
     /// Future response fields.
     #[serde(flatten)]
     pub extra: BTreeMap<String, Value>,
+}
+
+impl fmt::Debug for OAuthKeyExchangeResponse {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("OAuthKeyExchangeResponse")
+            .field("key", &Whether(Some(&self.key)))
+            .field("user_id", &Whether(self.user_id.as_deref()))
+            .field("has_identity", &self.identity.is_some())
+            .field("has_data", &self.data.is_some())
+            .field("extra", &Names(&self.extra))
+            .finish()
+    }
 }
 
 // Keep these guards on deserialization so generic request_json and endpoint
@@ -247,7 +331,9 @@ impl Client {
 }
 
 /// Captured loopback OAuth callback.
-#[derive(Debug, Clone, PartialEq, Eq)]
+///
+/// Its `Debug` form shows neither the code nor the state.
+#[derive(Clone, PartialEq, Eq)]
 pub struct OAuthCallback {
     /// Authorization code.
     pub code: String,
@@ -255,8 +341,20 @@ pub struct OAuthCallback {
     pub state: Option<String>,
 }
 
+impl fmt::Debug for OAuthCallback {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("OAuthCallback")
+            .field("code", &Whether(Some(&self.code)))
+            .field("state", &Whether(self.state.as_deref()))
+            .finish()
+    }
+}
+
 /// Localhost OAuth callback listener settings.
-#[derive(Debug, Clone)]
+///
+/// Its `Debug` form does not show the state.
+#[derive(Clone)]
 pub struct OAuthLoopbackOptions {
     /// Port to bind; defaults to 3000. Zero requests an ephemeral test port.
     pub port: u16,
@@ -264,6 +362,17 @@ pub struct OAuthLoopbackOptions {
     pub path: String,
     /// Expected anti-CSRF state.
     pub expected_state: Option<String>,
+}
+
+impl fmt::Debug for OAuthLoopbackOptions {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("OAuthLoopbackOptions")
+            .field("port", &self.port)
+            .field("path", &self.path)
+            .field("expected_state", &Whether(self.expected_state.as_deref()))
+            .finish()
+    }
 }
 
 impl Default for OAuthLoopbackOptions {
@@ -277,12 +386,25 @@ impl Default for OAuthLoopbackOptions {
 }
 
 /// One-shot localhost OAuth callback listener.
-#[derive(Debug)]
+///
+/// Its `Debug` form does not show the state.
 pub struct OAuthLoopback {
     listener: TcpListener,
     callback_url: Url,
     path: String,
     expected_state: Option<String>,
+}
+
+impl fmt::Debug for OAuthLoopback {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("OAuthLoopback")
+            .field("listener", &self.listener)
+            .field("callback_url", &address(self.callback_url.as_str()))
+            .field("path", &self.path)
+            .field("expected_state", &Whether(self.expected_state.as_deref()))
+            .finish()
+    }
 }
 
 impl OAuthLoopback {

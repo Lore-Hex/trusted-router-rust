@@ -8,6 +8,8 @@
 #![deny(missing_docs, rustdoc::broken_intra_doc_links)]
 
 mod attestation;
+mod batches;
+#[cfg(feature = "blocking")]
 mod blocking;
 mod client;
 mod constants;
@@ -27,8 +29,17 @@ pub use attestation::{
     TrustReleaseDataPolicy, TrustReleaseTls, EXPORTER_LABEL, EXPORTER_LENGTH, GCP_ISSUER,
     GCP_JWKS_URL,
 };
+pub use batches::{
+    BatchPoolTerms, BatchRequest, Batches, DecapsulateFuture, ExternalResultKey, NewSealedBatch,
+    ReplacedBatch, ReplacedEvidence, SealedBatchCreate, SealedBatchEnd, SealedBatchError,
+    SealedBatchErrorKind, SealedBatchJob, SealedBatchOutcome, SealedBatchResult,
+    SealedBatchResultStream, SealedBatchState, SealedBatchStatus, SealedBatchSummary,
+    SealedBatchUsage, StoredSealedBatch, UnsealedBatch,
+};
 #[cfg(feature = "blocking")]
-pub use blocking::BlockingClient;
+pub use blocking::{
+    BlockingBatches, BlockingClient, BlockingSealedBatchJob, BlockingSealedBatchResults,
+};
 pub use client::{CallOptions, Client, ClientBuilder, Plane};
 pub use constants::*;
 pub use error::{ApiError, Error, ErrorKind, Result};

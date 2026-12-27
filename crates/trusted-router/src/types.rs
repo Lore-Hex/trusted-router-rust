@@ -1,9 +1,10 @@
 //! Request and response models.
 
-use crate::client::CallOptions;
+use crate::client::{origin, CallOptions};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
+use std::fmt;
 
 /// OpenAI-compatible message supporting text, multimodal content, and tools.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -622,7 +623,10 @@ pub struct ActivityResponse {
 }
 
 /// Broadcast destination.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+///
+/// Its `Debug` form shows of the endpoint only the scheme, the host and a port that is not
+/// the usual one: the address of a webhook can have a credential in it.
+#[derive(Clone, Serialize, Deserialize)]
 pub struct BroadcastDestination {
     /// Destination ID.
     pub id: String,
@@ -647,6 +651,22 @@ pub struct BroadcastDestination {
     /// Destination extensions. Secrets remain redacted by the API.
     #[serde(flatten)]
     pub extra: BTreeMap<String, Value>,
+}
+
+impl fmt::Debug for BroadcastDestination {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("BroadcastDestination")
+            .field("id", &self.id)
+            .field("destination_type", &self.destination_type)
+            .field("name", &self.name)
+            .field("endpoint", &self.endpoint.as_deref().map(origin))
+            .field("enabled", &self.enabled)
+            .field("include_content", &self.include_content)
+            .field("method", &self.method)
+            .field("extra", &self.extra)
+            .finish()
+    }
 }
 
 /// Broadcast destination list.

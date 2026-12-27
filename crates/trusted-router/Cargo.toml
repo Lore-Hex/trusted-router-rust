@@ -4,7 +4,7 @@ description = "Official Rust SDK for TrustedRouter"
 keywords = ["ai", "llm", "openai", "api", "attestation"]
 categories = ["api-bindings", "web-programming::http-client"]
 # Only library/build sources and consumer documentation belong in the archive.
-include = ["src/**", "build.rs", "LICENSE", "README.md"]
+include = ["src/**", "build.rs", "LICENSE", "/README.md"]
 documentation = "https://docs.rs/trusted-router"
 readme = "README.md"
 version.workspace = true
@@ -18,12 +18,15 @@ authors.workspace = true
 [features]
 default = ["blocking"]
 blocking = []
+# Making new sealed batches: the packages that check the custody list's Sigstore signature.
+sealed-batches = ["dep:sigstore-trust-root", "dep:sigstore-verify"]
 
 [dependencies]
 async-stream.workspace = true
 base64.workspace = true
 bytes.workspace = true
 constant_time_eq.workspace = true
+curve25519-dalek.workspace = true
 ed25519-dalek.workspace = true
 eventsource-stream.workspace = true
 futures-core.workspace = true
@@ -33,17 +36,26 @@ httpdate.workspace = true
 jsonwebtoken.workspace = true
 rand.workspace = true
 reqwest.workspace = true
+ring.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
+sigstore-trust-root = { workspace = true, optional = true }
+sigstore-verify = { workspace = true, optional = true }
 simple_asn1.workspace = true
 time.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 url.workspace = true
 uuid.workspace = true
+zeroize.workspace = true
+
+# Files that only their owner can read, and that no link stands in for.
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
 
 [dev-dependencies]
+rustls.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
 wiremock.workspace = true
 

@@ -86,7 +86,9 @@ class ConsumerContract(unittest.TestCase):
             '[package]\nname = "consumer-smoke"\nversion = "0.0.0"\nedition = "2021"\n'
             '[dependencies]\ntrusted-router = { path = ' + json.dumps(cls.artifact.as_posix()) + ' }\n'
             'tokio = { version = ' + json.dumps(dependencies["tokio"]["version"]) + ', features = ["macros", "rt-multi-thread"] }\n'
-            'futures-util = ' + json.dumps(dependencies["futures-util"]["version"]) + '\n')
+            'futures-util = ' + json.dumps(dependencies["futures-util"]["version"]) + '\n'
+            # The requests of a batch are JSON values of this package.
+            'serde_json = ' + json.dumps(dependencies["serde_json"]["version"]) + '\n')
         shutil.copy2(ROOT / "scripts/consumer_smoke.rs", cls.consumer / "src/main.rs")
         # Reuse the checked-in dependency resolution, including MSRV pins.
         shutil.copy2(cls.artifact / "Cargo.lock", cls.consumer / "Cargo.lock")
