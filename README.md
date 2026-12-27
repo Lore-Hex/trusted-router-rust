@@ -563,6 +563,14 @@ idempotency keys automatically. Errors retain `layer`, `source`, `provider`,
 `request_id`, status, payload, and `Retry-After` so applications can make
 actionable retry decisions.
 
+`chat_completions`, `responses` and `messages` are not streamed: nothing arrives
+before the answer is complete, and the gateway allows an answer an hour. So each
+attempt may wait an hour for its response to begin, and as long for the rest of it.
+Other calls may wait two minutes, and a stream may be silent for two minutes; those of
+encrypted batches have limits of their own. `ClientBuilder::timeout` sets one limit
+for all of them, and `CallOptions::timeout` that of one call. A `reqwest::Client` of
+your own keeps the timeouts that you set on it.
+
 Money remains JSON integer or decimal data. The SDK never converts account
 balances or charges through floating point.
 
@@ -626,6 +634,9 @@ cc examples/c/chat.c \
   -I crates/trusted-router-ffi/include \
   -L target/release -ltrusted_router_ffi -o trusted-router-chat
 ```
+
+An attempt of `tr_chat_completions` or `tr_responses` may wait an hour for its answer,
+one of `tr_request_json` two minutes.
 
 The ABI uses an opaque client, explicit `TrResult` ownership, panic containment,
 generic JSON calls, Chat and Responses helpers, and streaming callbacks. C++ can

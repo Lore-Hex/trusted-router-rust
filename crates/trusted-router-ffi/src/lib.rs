@@ -4,7 +4,7 @@ use serde_json::Value;
 use std::ffi::{c_char, c_int, c_void, CStr, CString};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::ptr;
-use trusted_router::{BlockingClient, CallOptions, Client, Error, Plane};
+use trusted_router::{BlockingClient, CallOptions, Client, Error, Plane, DEFAULT_ANSWER_TIMEOUT};
 
 /// Opaque client owned by C callers.
 pub struct TrClient {
@@ -115,7 +115,7 @@ unsafe fn tr_request_json_with_policy(
     body_json: *const c_char,
     workspace_id: *const c_char,
     idempotency_key: *const c_char,
-    auto_idempotency: bool,
+    whole_answer: bool,
 ) -> TrResult {
     guarded(|| {
         let client = unsafe { client_ref(client) }?;
@@ -127,10 +127,7 @@ unsafe fn tr_request_json_with_policy(
             .map(|value| serde_json::from_str(&value))
             .transpose()
             .map_err(|error| local_error(format!("invalid body JSON: {error}")))?;
-        let mut options = unsafe { call_options(workspace_id, idempotency_key) }?;
-        if auto_idempotency && options.idempotency_key.is_none() {
-            options.idempotency_key = Some(generated_idempotency_key());
-        }
+        let options = unsafe { json_options(workspace_id, idempotency_key, whole_answer) }?;
         let plane = match plane {
             0 => Plane::Inference,
             1 => Plane::Control,
@@ -333,6 +330,23 @@ unsafe fn required_string(pointer: *const c_char, name: &str) -> Result<String, 
         .ok_or_else(|| local_error(format!("{name} is null or not UTF-8")))
 }
 
+/// The options of a JSON call. One that waits for a whole model answer gets the time that
+/// an answer may take, and an idempotency key unless the caller gave one.
+unsafe fn json_options(
+    workspace_id: *const c_char,
+    idempotency_key: *const c_char,
+    whole_answer: bool,
+) -> Result<CallOptions, Error> {
+    let mut options = unsafe { call_options(workspace_id, idempotency_key) }?;
+    if whole_answer {
+        options.timeout = Some(DEFAULT_ANSWER_TIMEOUT);
+        options
+            .idempotency_key
+            .get_or_insert_with(generated_idempotency_key);
+    }
+    Ok(options)
+}
+
 unsafe fn call_options(
     workspace_id: *const c_char,
     idempotency_key: *const c_char,
@@ -373,6 +387,23 @@ mod tests {
     use std::net::TcpListener;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::thread;
+
+    #[test]
+    fn only_a_whole_answer_may_take_an_hour() {
+        let hour = std::time::Duration::from_secs(3600);
+        let key = CString::new("mine").unwrap();
+        for given in [ptr::null(), key.as_ptr()] {
+            let answer = unsafe { json_options(ptr::null(), given, true) }.unwrap();
+            assert_eq!(answer.timeout, Some(hour));
+            assert_eq!(
+                answer.idempotency_key.as_deref() == Some("mine"),
+                !given.is_null()
+            );
+            let other = unsafe { json_options(ptr::null(), given, false) }.unwrap();
+            assert_eq!(other.timeout, None);
+            assert_eq!(other.idempotency_key.is_none(), given.is_null());
+        }
+    }
 
     unsafe extern "C" fn continue_stream_callback(
         _event_json: *const c_char,
@@ -480,8 +511,20 @@ mod tests {
         outcome
     }
 
+    type Answer = unsafe extern "C" fn(
+        *mut TrClient,
+        *const c_char,
+        *const c_char,
+        *const c_char,
+    ) -> TrResult;
+
     #[test]
     fn c_abi_round_trip_and_result_ownership() {
+        round_trip("/v1/chat/completions", tr_chat_completions);
+        round_trip("/v1/responses", tr_responses);
+    }
+
+    fn round_trip(path: &'static str, call: Answer) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
         let server = thread::spawn(move || {
@@ -491,7 +534,7 @@ mod tests {
                 let mut request = [0_u8; 8192];
                 let read = socket.read(&mut request).unwrap();
                 let text = String::from_utf8_lossy(&request[..read]);
-                assert!(text.starts_with("POST /v1/chat/completions"));
+                assert!(text.starts_with(&format!("POST {path} ")));
                 assert!(text.contains("authorization: Bearer sk-c-test"));
                 let key = text
                     .lines()
@@ -536,8 +579,7 @@ mod tests {
         let client = unsafe { tr_client_new(key.as_ptr(), base.as_ptr(), base.as_ptr()) };
         assert!(!client.is_null());
         // SAFETY: client and request pointers are valid and singly owned.
-        let result =
-            unsafe { tr_chat_completions(client, body.as_ptr(), ptr::null(), ptr::null()) };
+        let result = unsafe { call(client, body.as_ptr(), ptr::null(), ptr::null()) };
         assert_eq!(result.code, 0);
         assert_eq!(result.http_status, 200);
         // SAFETY: successful results carry a valid NUL-terminated string.
@@ -552,6 +594,45 @@ mod tests {
         assert_eq!(keys.len(), 2);
         assert_eq!(keys[0], keys[1]);
         assert!(keys[0].starts_with("tr-req-"));
+    }
+
+    #[test]
+    fn a_generic_request_is_sent_as_it_is_given() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            let mut request = [0_u8; 8192];
+            let read = socket.read(&mut request).unwrap();
+            socket
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}")
+                .unwrap();
+            String::from_utf8_lossy(&request[..read]).to_ascii_lowercase()
+        });
+        let key = CString::new("sk-c-test").unwrap();
+        let base = CString::new(format!("http://{address}/v1")).unwrap();
+        let [method, path, body] =
+            ["POST", "/responses", "{}"].map(|text| CString::new(text).unwrap());
+        // SAFETY: all pointers remain valid for the calls, and each owned object is released once.
+        unsafe {
+            let client = tr_client_new(key.as_ptr(), base.as_ptr(), base.as_ptr());
+            let result = tr_request_json(
+                client,
+                0,
+                method.as_ptr(),
+                path.as_ptr(),
+                body.as_ptr(),
+                ptr::null(),
+                ptr::null(),
+            );
+            assert_eq!(result.http_status, 200);
+            tr_result_free(result);
+            tr_client_free(client);
+        }
+        let sent = server.join().unwrap();
+        assert!(sent.starts_with("post /v1/responses "));
+        // A key of the SDK's own, like the hour, is for a typed answer.
+        assert!(!sent.contains("idempotency-key"), "{sent}");
     }
 
     #[test]

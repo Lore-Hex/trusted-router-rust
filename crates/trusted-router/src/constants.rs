@@ -29,6 +29,10 @@ pub const DEFAULT_STATUS_URL: &str = "https://status.trustedrouter.com/status.js
 pub const DEFAULT_REQUEST_TIMEOUT: Duration = Duration::from_secs(120);
 /// Default orchestration timeout.
 pub const DEFAULT_ORCHESTRATION_TIMEOUT: Duration = Duration::from_secs(600);
+/// Default per-attempt timeout of the calls that wait for a whole answer: chat
+/// completions, Responses and Messages. The gateway allows an answer an hour, and
+/// nothing arrives before it is complete.
+pub const DEFAULT_ANSWER_TIMEOUT: Duration = Duration::from_secs(3600);
 /// Number of retries after the initial request.
 pub const DEFAULT_MAX_RETRIES: usize = 2;
 

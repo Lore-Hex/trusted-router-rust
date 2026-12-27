@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.6.1
+
+### Fixed
+
+- `chat_completions`, `responses` and `messages` wait up to an hour for their answer,
+  and so do `tr_chat_completions` and `tr_responses` of the C library. They gave up
+  after two minutes, though the gateway allows an answer an hour, and nothing of it
+  arrives before it is complete. The limit is for each attempt, as before: for its
+  response to begin, and again for the rest of it. A `timeout` that you give, to the
+  call or to the client, counts as before. Streams and every other call keep their
+  limit.
+
+### Added
+
+- `DEFAULT_ANSWER_TIMEOUT`, which is the hour.
+
 ## 0.6.0
 
 ### Added
