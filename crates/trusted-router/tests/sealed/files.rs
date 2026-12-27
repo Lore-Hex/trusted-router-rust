@@ -521,9 +521,11 @@ fn a_file_that_is_exchanged_or_written_while_it_is_read_is_not_read() {
     let folder = Folder::new();
     let file = folder.file("orders");
     fs::write(&file, "12345").unwrap();
-    // Another file takes the name between the look at it and the open, and stays.
+    // Another file takes the name between the look at it and the open, and stays. Where the
+    // system gives no number of a file, it has another size, and so has each change below:
+    // on a quick run all of them can have one time.
     let other = folder.file("other");
-    fs::write(&other, if cfg!(unix) { "67890" } else { "678901" }).unwrap();
+    fs::write(&other, if cfg!(unix) { "67890" } else { "6789" }).unwrap();
     folder.before(Step::Open, 1, move |file| fs::rename(&other, file).unwrap());
     assert_eq!([way(&file, 100), way(&file, 100)], ["unfit", "read"]);
     // The file changes while it is read.

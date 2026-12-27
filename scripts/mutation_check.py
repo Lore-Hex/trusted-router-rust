@@ -19,11 +19,25 @@ ROOT = Path(__file__).resolve().parents[1]
 SYSTEM = os.name
 
 
-def run(command, work, env):
+def run(command, work, env, timeout=600):
     result = subprocess.run(command, cwd=work, env=env, text=True,
                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                            encoding="utf-8", errors="replace", timeout=600)
+                            encoding="utf-8", errors="replace", timeout=timeout)
     return result.returncode, result.stdout
+
+
+def part_of(text):
+    """`2/3` is the second of three parts. CI runs every part, each in a job of its own."""
+    given = re.fullmatch(r"([1-9][0-9]*)/([1-9][0-9]*)", text)
+    if not given or int(given[1]) > int(given[2]):
+        raise argparse.ArgumentTypeError(f"expected a part as in 2/3, got {text!r}")
+    return int(given[1]), int(given[2])
+
+
+def share(everything, part):
+    """What a part has of a list: every item is in exactly one of the parts."""
+    number, count = part
+    return everything[number - 1::count]
 
 
 def mutation_bytes(original, mutation):
@@ -74,7 +88,7 @@ def assert_test(output, name, outcome):
         raise RuntimeError(f"focused test {name!r} did not report {outcome}:\n{output}")
 
 
-def static_probes(work, env, results):
+def static_probes(work, env, results, part=(1, 1)):
     probes = [
         ("unwrap_used", "fn boundary_probe(v: Option<u8>) -> u8 { v.unwrap() }"),
         ("expect_used", 'fn boundary_probe(v: Option<u8>) -> u8 { v.expect("wire value") }'),
@@ -90,7 +104,7 @@ def static_probes(work, env, results):
     ]
     path = work / "crates/trusted-router/src/lib.rs"
     original = path.read_bytes()
-    for index, (lint, source) in enumerate(probes, 1):
+    for index, (lint, source) in share(list(enumerate(probes, 1)), part):
         start = time.monotonic()
         try:
             path.write_bytes(original + ('\n#[allow(dead_code, reason = "Static gate negative probe")]\n' + source + '\n').encode())
@@ -117,6 +131,8 @@ def static_probes(work, env, results):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--report", type=Path, help="write a JSON result report")
+    parser.add_argument("--part", type=part_of, default=(1, 1), metavar="N/M",
+                        help="run only the N-th of M parts of the rows and the probes")
     args = parser.parse_args()
     started = time.monotonic()
     results = []
@@ -127,6 +143,9 @@ def main():
         source = (ROOT / mutation["file"]).read_bytes()
         mutation_bytes(source, mutation)
         focus(mutation)
+        runs_here(mutation)
+    mutations = share(mutations, args.part)
+    for mutation in mutations:
         if not runs_here(mutation):
             left_out.append(mutation["name"])
             print(f"left out on {SYSTEM}: {mutation['name']}", flush=True)
@@ -135,6 +154,10 @@ def main():
     # A dedicated cache keeps this isolated copy independent of normal cargo work.
     env["CARGO_TARGET_DIR"] = str(ROOT / "target/mutation-check")
     env["CARGO_TERM_COLOR"] = "never"
+    # Every row builds the crate again. Built in steps, whatever CI has set for its other
+    # builds, and without what only a debugger reads, that takes a tenth of the time.
+    env["CARGO_INCREMENTAL"] = "1"
+    env["CARGO_PROFILE_DEV_DEBUG"] = "0"
     with tempfile.TemporaryDirectory(prefix="trusted-router-mutations-") as temporary:
         work = Path(temporary)
         for name in ["Cargo.toml", "Cargo.lock", "clippy.toml", "rustfmt.toml", "LICENSE"]:
@@ -146,7 +169,8 @@ def main():
         for source in (work / "crates").rglob("*.rs"):
             source.touch()
         for name, is_unit_test in sorted({focus(mutation) for mutation in mutations}):
-            code, output = run(test_command(name, is_unit_test), work, env)
+            # The first of these builds everything that the crate depends on.
+            code, output = run(test_command(name, is_unit_test), work, env, timeout=1800)
             if code:
                 raise RuntimeError(f"baseline failed: {name}\n{output}")
             assert_test(output, name, "ok")
@@ -168,12 +192,14 @@ def main():
                 print(json.dumps(result), flush=True)
             finally:
                 path.write_bytes(original)
-        static_probes(work, env, results)
+        static_probes(work, env, results, args.part)
+    probed = len(results) - len(mutations)
     report = {"wall_seconds": round(time.monotonic()-started, 3), "results": results,
-              "left_out": left_out}
+              "left_out": left_out, "part": "{}/{}".format(*args.part)}
     if args.report:
         args.report.write_text(json.dumps(report, indent=2) + "\n")
-    print(f"PASS: {len(mutations)} mutations killed; 11 static probes rejected; wall time {report['wall_seconds']}s")
+    print(f"PASS: {len(mutations)} rows noticed by their tests; {probed} static probes rejected; "
+          f"part {report['part']}; wall time {report['wall_seconds']}s")
     if left_out:
         print(f"left out on {SYSTEM}: {len(left_out)}")
 

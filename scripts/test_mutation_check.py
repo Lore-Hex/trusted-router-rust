@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 """Negative checks for the gate itself, using simulated cargo outcomes."""
+import argparse
 import contextlib
 import io
 import json
 from pathlib import Path
+import re
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -12,7 +14,7 @@ import mutation_check as gate
 
 
 class MutationGateTests(unittest.TestCase):
-    def exercise(self, outcome, before="original\nvalue", system="posix", **more):
+    def exercise(self, outcome, before="original\nvalue", system="posix", part=None, others=(), **more):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary) / "source"
             work = Path(temporary) / "copy"
@@ -28,12 +30,13 @@ class MutationGateTests(unittest.TestCase):
             (root / "scripts/mutations.json").write_text(json.dumps([{
                 "name": "probe", "file": relative, "before": before,
                 "after": "mutation\nvalue", "test": "focused_probe", **more,
-            }]))
+            }, *({"name": name, "file": relative, "before": "value", "after": name,
+                  "test": "focused_probe"} for name in others)]))
             error = None
             output = io.StringIO()
             with patch.object(gate, "ROOT", root), \
                     patch.object(gate, "SYSTEM", system), \
-                    patch("sys.argv", ["mutation_check.py"]), \
+                    patch("sys.argv", ["mutation_check.py", *(["--part", part] if part else [])]), \
                     patch.object(gate.tempfile, "TemporaryDirectory", return_value=contextlib.nullcontext(str(work))), \
                     patch.object(gate, "run", side_effect=[(0, "test focused_probe ... ok\n"), outcome]) as cargo, \
                     patch.object(gate, "static_probes"), \
@@ -99,6 +102,38 @@ class MutationGateTests(unittest.TestCase):
         error, calls = self.exercise((0, ""), only_on="unix")
         self.assertIn("unknown system 'unix': probe", error)
         self.assertEqual(calls, 0)
+
+    def test_a_part_runs_its_own_rows_and_no_others(self):
+        dies = (101, "test focused_probe ... FAILED\n")
+        for part, name in [("1/2", "probe"), ("2/2", "other")]:
+            error, calls = self.exercise(dies, part=part, others=["other"])
+            self.assertIsNone(error)
+            self.assertEqual(calls, 2)
+            self.assertIn(f'"name": "{name}"', self.output)
+            self.assertIn(f"PASS: 1 rows noticed by their tests; 0 static probes rejected; part {part};", self.output)
+
+    def test_a_part_checks_the_patterns_of_all_rows(self):
+        error, calls = self.exercise((0, ""), before="stale pattern", part="2/2", others=["other"])
+        self.assertIn("stale/nonunique", error)
+        self.assertEqual(calls, 0)
+
+    def test_every_row_is_in_exactly_one_part(self):
+        rows = list(range(11))
+        for count in range(1, 13):
+            parts = [gate.share(rows, (number, count)) for number in range(1, count + 1)]
+            self.assertEqual(sorted(sum(parts, [])), rows)
+        self.assertEqual(gate.part_of("2/3"), (2, 3))
+        for wrong in ["", "3", "0/3", "4/3", "1/0", "1/3/5", "a/b", "-1/3", " 1/3"]:
+            with self.assertRaises(argparse.ArgumentTypeError):
+                gate.part_of(wrong)
+
+    def test_the_workflow_runs_every_part_on_every_system(self):
+        workflow = (gate.ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+        job = re.search(r"^  mutations:\n(?:    .*\n|\n)+", workflow, re.M).group()
+        parts = json.loads(re.search(r"^ +part: (\[.*\])$", job, re.M).group(1))
+        self.assertEqual(parts, list(range(1, len(parts) + 1)))
+        self.assertIn(f"mutation_check.py --part ${{{{ matrix.part }}}}/{len(parts)}\n", job)
+        self.assertIn(" os: [ubuntu-latest, macos-latest, windows-latest]\n", job)
 
     def test_a_row_that_is_left_out_is_still_checked_for_its_pattern(self):
         error, calls = self.exercise((0, ""), before="stale pattern", system="nt", only_on="posix")

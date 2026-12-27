@@ -194,5 +194,839 @@
     "before": "    } else if actual_cert.is_some() {\n        AttestationBinding::TlsCert\n    } else {\n        AttestationBinding::None\n    };",
     "after": "    } else {\n        AttestationBinding::TlsCert\n    };",
     "test": "a_claimed_certificate_with_no_connection_evidence_reports_none"
+  },
+  {
+    "name": "sealed-key-envelope-in-its-one-form",
+    "file": "crates/trusted-router/src/batches/evidence.rs",
+    "before": "if !holds_exactly(&answer, &[\"document\", \"att\", \"att_kind\"]) {",
+    "after": "if false {",
+    "test": "batches::tests::evidence::step_1_takes_the_answer_in_its_one_form",
+    "target": "lib"
+  },
+  {
+    "name": "sealed-key-attestation-signature",
+    "file": "crates/trusted-router/src/batches/evidence.rs",
+    "before": "if !rsa_verifies(key_set, kid, signed, signature)? {",
+    "after": "if rsa_verifies(key_set, kid, signed, signature).is_err() {",
+    "test": "batches::tests::evidence::step_2_checks_the_signature_by_a_key_of_the_set",
+    "target": "lib"
+  },
+  {
+    "name": "sealed-key-attestation-key-size",
+    "file": "crates/trusted-router/src/batches/evidence.rs",
+    "before": "        16_385.. => Some(\"invalid_jwk\"),\n",
+    "after": "",
+    "test": "batches::tests::evidence::step_2_checks_the_signature_by_a_key_of_the_set",
+    "target": "lib"
+  },
+  {
+    "name": "sealed-key-attestation-issuer",
+    "file": "crates/trusted-router/src/batches/evidence.rs",
+    "before": "says(\"iss\", GCP_ISSUER),",
+    "after": "claim(\"iss\").is_some(),",
+    "test": "batches::tests::evidence::step_2_checks_every_claim",
+    "target": "lib"
+  },
+  {
+    "name": "sealed-key-attestation-audience",
+    "file": "crates/trusted-router/src/batches/evidence.rs",
+    "before": "single(claim(\"aud\")).and_then(Json::text) == Some(AUDIENCE),",
+    "after": "claim(\"aud\").is_some(),",
+    "test": "batches::tests::evidence::step_2_checks_every_claim",
+    "target": "lib"
+  },
+  {
+    "name": "sealed-key-attestation-hardware",
+    "file": "crates/trusted-router/src/batches/evidence.rs",
+    "before": "HARDWARE_MODELS.iter().any(|model| says(\"hwmodel\", model)),",
+    "after": "claim(\"hwmodel\").is_some(),",
+    "test": "batches::tests::evidence::step_2_checks_every_claim",
+    "target": "lib"
+  },
+  {
+    "name": "sealed-key-attestation-project",
+    "file": "crates/trusted-router/src/batches/evidence.rs",
+    "before": "text_at(submods, &[\"gce\", \"project_number\"]) == Some(PROJECT_NUMBER),",
+    "after": "text_at(submods, &[\"gce\", \"project_number\"]).is_some(),",
+    "test": "batches::tests::evidence::step_2_checks_every_claim",
+    "target": "lib"
+  },
+  {
+    "name": "sealed-key-attestation-service-account",
+    "file": "crates/trusted-router/src/batches/evidence.rs",
+    "before": "lists(claim(\"google_service_accounts\"), SERVICE_ACCOUNT),",
+    "after": "claim(\"google_service_accounts\").is_some(),",
+    "test": "batches::tests::evidence::step_2_checks_every_claim",
+    "target": "lib"
+  },
+  {
+    "name": "sealed-key-policy-value",
+    "file": "crates/trusted-router/src/batches/evidence.rs",
+    "before": "\"trustedrouter-sealing-key-v1\"",
+    "after": "\"trustedrouter-sealing-key-v2\"",
+    "test": "batches::tests::evidence::the_binding_and_the_policy_are_the_ones_of_the_shared_vectors",
+    "target": "lib"
+  },
+  {
+    "name": "sealed-key-document-binding",
+    "file": "crates/trusted-router/src/batches/evidence.rs",
+    "before": "if claims.nonce != document_binding(&envelope.document) {",
+    "after": "if false {",
+    "test": "batches::tests::evidence::step_3_binds_the_token_to_the_exact_bytes_of_the_document",
+    "target": "lib"
+  },
+  {
+    "name": "sealed-custody-bundle-verifies",
+    "file": "crates/trusted-router/src/batches/custody.rs",
+    "before": "    if !verified {",
+    "after": "    if false {",
+    "test": "batches::tests::custody::a_bundle_that_does_not_verify_for_this_list_and_this_signer_is_refused",
+    "target": "lib"
+  },
+  {
+    "name": "sealed-custody-signer",
+    "file": "crates/trusted-router/src/batches/custody.rs",
+    "before": "signed.identity == SIGNER",
+    "after": "!signed.identity.is_empty()",
+    "test": "batches::tests::custody::what_a_package_says_is_compared_here_too",
+    "target": "lib"
+  },
+  {
+    "name": "sealed-custody-signers-issuer",
+    "file": "crates/trusted-router/src/batches/custody.rs",
+    "before": "&& signed.issuer == ISSUER",
+    "after": "&& !signed.issuer.is_empty()",
+    "test": "batches::tests::custody::what_a_package_says_is_compared_here_too",
+    "target": "lib"
+  },
+  {
+    "name": "sealed-custody-log-entry-names-the-certificate",
+    "file": "crates/trusted-router/src/batches/custody.rs",
+    "before": "                && bundle.log_names_certificate() == Some(true)\n",
+    "after": "",
+    "test": "batches::tests::custody::what_a_package_says_is_compared_here_too",
+    "target": "lib"
+  },
+  {
+    "name": "sealed-custody-certificate-names-the-signer-alone",
+    "file": "crates/trusted-router/src/batches/custody.rs",
+    "before": "                && bundle.certificate_names_signer_alone() == Some(true)\n",
+    "after": "",
+    "test": "batches::tests::custody::what_a_package_says_is_compared_here_too",
+    "target": "lib"
+  },
+  {
+    "name": "sealed-custody-log-time-is-the-bundles",
+    "file": "crates/trusted-router/src/batches/custody.rs",
+    "before": "&& signed.log_time == bundle.log_time",
+    "after": "&& signed.log_time > 0",
+    "test": "batches::tests::custody::what_a_package_says_is_compared_here_too",
+    "target": "lib"
+  },
+  {
+    "name": "sealed-custody-bundle-of-its-one-version",
+    "file": "crates/trusted-router/src/batches/custody.rs",
+    "before": "            || text_at(document, &[\"mediaType\"]) != Some(BUNDLE_MEDIA)\n",
+    "after": "",
+    "test": "batches::tests::custody::a_bundle_is_taken_in_one_form",
+    "target": "lib"
+  },
+  {
+    "name": "sealed-custody-bundle-has-one-log-entry",
+    "file": "crates/trusted-router/src/batches/custody.rs",
+    "before": "Some([entry]) if entry.members().is_some() => entry,",
+    "after": "Some([entry, ..]) if entry.members().is_some() => entry,",
+    "test": "batches::tests::custody::a_bundle_is_taken_in_one_form",
+    "target": "lib"
+  },
+  {
+    "name": "sealed-custody-bundle-has-the-logs-promise",
+    "file": "crates/trusted-router/src/batches/custody.rs",
+    "before": "is_object(entry.member(\"inclusionPromise\")) && (1..=MAX_INTEGER).contains(time)",
+    "after": "(1..=MAX_INTEGER).contains(time)",
+    "test": "batches::tests::custody::a_bundle_is_taken_in_one_form",
+    "target": "lib"
+  },
+  {
+    "name": "sealed-custody-bundle-names-the-lists-digest",
+    "file": "crates/trusted-router/src/batches/custody.rs",
+    "before": "if !holds_exactly(given, &[\"algorithm\", \"digest\"]) || named != own {",
+    "after": "if !holds_exactly(given, &[\"algorithm\", \"digest\"]) || named.is_empty() {",
+    "test": "batches::tests::custody::a_bundle_that_does_not_verify_for_this_list_and_this_signer_is_refused",
+    "target": "lib"
+  },
+  {
+    "name": "sealed-sigstore-policy-names-the-signer",
+    "file": "crates/trusted-router/src/batches/sigstore.rs",
+    "before": "VerificationPolicy::new(signer, issuer)",
+    "after": "VerificationPolicy::any_identity().require_issuer(issuer)",
+    "test": "batches::tests::sigstore::a_document_that_the_gateways_repository_signed_verifies_for_its_own_signer",
+    "target": "lib"
+  },
+  {
+    "name": "sealed-sigstore-policy-names-the-issuer",
+    "file": "crates/trusted-router/src/batches/sigstore.rs",
+    "before": "VerificationPolicy::new(signer, issuer)",
+    "after": "VerificationPolicy::any_identity().require_identity(signer)",
+    "test": "batches::tests::sigstore::a_document_that_the_gateways_repository_signed_verifies_for_its_own_signer",
+    "target": "lib"
+  },
+  {
+    "name": "sealed-custody-trust-host",
+    "file": "crates/trusted-router/src/batches/custody.rs",
+    "before": "\"https://trust.quill.lorehex.co\"",
+    "after": "\"https://trust.trustedrouter.com\"",
+    "test": "batches::tests::custody::the_signer_its_issuer_and_the_two_hosts_are_compiled_in",
+    "target": "lib"
+  },
+  {
+    "name": "sealed-custody-list-expiry",
+    "file": "crates/trusted-router/src/batches/evidence.rs",
+    "before": "if now >= list.expires_at {",
+    "after": "if now > list.expires_at.saturating_add(MAX_LIST_SKEW) {",
+    "test": "batches::tests::evidence::step_4_holds_a_list_to_the_clock_its_log_time_and_the_document",
+    "target": "lib"
+  },
+  {
+    "name": "sealed-custody-no-older-list",
+    "file": "crates/trusted-router/src/batches/custody.rs",
+    "before": "Some(newest) if list.issued_at < newest.issued_at => {",
+    "after": "Some(newest) if list.issued_at < newest.issued_at && list.issued_at == 0 => {",
+    "test": "batches::tests::custody::an_older_list_is_refused_after_a_newer_one_and_so_are_other_bytes_of_its_time",
+    "target": "lib"
+  },
+  {
+    "name": "sealed-key-image-on-the-list",
+    "file": "crates/trusted-router/src/batches/evidence.rs",
+    "before": "if !chosen.list.image_digests.contains(&claims.image_digest) {",
+    "after": "if false {",
+    "test": "batches::tests::evidence::step_5_needs_the_tokens_image_on_the_list",
+    "target": "lib"
+  },
+  {
+    "name": "sealed-key-seal-window",
+    "file": "crates/trusted-router/src/batches/evidence.rs",
+    "before": "if now.saturating_add(SEAL_WINDOW_SPARE) >= epoch.seal_not_after {",
+    "after": "if now >= epoch.seal_not_after {",
+    "test": "batches::tests::evidence::step_6_chooses_the_key_to_seal_to",
+    "target": "lib"
+  },
+  {
+    "name": "sealed-key-check-is-never-left-out",
+    "file": "crates/trusted-router/src/batches/trust.rs",
+    "before": "        self.sigstore().map(|_| ())",
+    "after": "        Ok(())",
+    "test": "batches::tests::trust::a_build_without_the_package_refuses_at_step_4_before_anything_is_fetched",
+    "target": "lib"
+  },
+  {
+    "name": "sealed-last-decision-before-the-encapsulation",
+    "file": "crates/trusted-router/src/batches/trust.rs",
+    "before": "        still_holds(key, clock(), history)?;\n        let made = then()?;",
+    "after": "        let made = then()?;",
+    "test": "batches::tests::trust::what_time_changes_is_refused_before_the_encapsulation_and_after_it",
+    "target": "lib"
+  },
+  {
+    "name": "sealed-last-decision-after-the-encapsulation",
+    "file": "crates/trusted-router/src/batches/trust.rs",
+    "before": "        let made = then()?;\n        still_holds(key, clock(), history)?;",
+    "after": "        let made = then()?;",
+    "test": "batches::tests::trust::what_time_changes_is_refused_before_the_encapsulation_and_after_it",
+    "target": "lib"
+  },
+  {
+    "name": "sealed-new-file-replaces-nothing",
+    "file": "crates/trusted-router/src/batches/files.rs",
+    "before": "fs::hard_link(temporary, file));\n    if linked",
+    "after": "fs::rename(temporary, file));\n    if linked",
+    "test": "batches::tests::files::a_new_file_is_its_owners_only_and_never_replaces_another",
+    "target": "lib"
+  },
+  {
+    "name": "sealed-new-file-is-its-owners-only",
+    "file": "crates/trusted-router/src/batches/files.rs",
+    "before": "options.mode(0o600);",
+    "after": "options.mode(0o644);",
+    "test": "batches::tests::files::a_new_file_is_its_owners_only_and_never_replaces_another",
+    "target": "lib",
+    "only_on": "posix"
+  },
+  {
+    "name": "sealed-new-file-is-synced-before-its-name",
+    "file": "crates/trusted-router/src/batches/files.rs",
+    "before": "                .and_then(|()| at(Step::Sync, &self.file))\n                .and_then(|()| open.sync_all())\n",
+    "after": "",
+    "test": "batches::tests::create::both_files_are_written_named_and_synced_before_the_create_is_sent",
+    "target": "lib"
+  },
+  {
+    "name": "sealed-folder-is-synced-before-the-send",
+    "file": "crates/trusted-router/src/batches/create.rs",
+    "before": "        require_synced(unsynced, &place, \"The batch was not sent\")?;\n",
+    "after": "        drop(unsynced);\n",
+    "test": "batches::tests::create::a_batch_is_not_sent_while_its_folder_cannot_be_synced_and_the_job_stays",
+    "target": "lib"
+  },
+  {
+    "name": "sealed-nothing-is-left-of-a-refused-key",
+    "file": "crates/trusted-router/src/batches/files.rs",
+    "before": "        self.open = None;\n        remove_quietly(&self.temporary);",
+    "after": "        self.open = None;",
+    "test": "batches::tests::create::a_create_ends_without_a_file_or_a_send_whatever_step_of_the_keys_check_refuses",
+    "target": "lib"
+  },
+  {
+    "name": "sealed-job-file-is-looked-at-before-the-send",
+    "file": "crates/trusted-router/src/batches/create.rs",
+    "before": "        if !holds(&place.file, data.as_bytes()) {\n            let message = \"the job file changed",
+    "after": "        if false {\n            let message = \"the job file changed",
+    "test": "batches::tests::create::nothing_is_sent_when_a_file_changed_after_it_was_written",
+    "target": "lib"
+  },
+  {
+    "name": "sealed-unknown-outcome-goes-again",
+    "file": "crates/trusted-router/src/batches/create.rs",
+    "before": "            if is_busy(status) {\n                return uncertain(reason, said);\n            }\n",
+    "after": "",
+    "test": "batches::tests::create::after_an_answer_that_settles_nothing_the_same_bytes_are_sent_again",
+    "target": "lib"
+  },
+  {
+    "name": "sealed-unknown-outcome-is-named-as-one",
+    "file": "crates/trusted-router/src/batches/create.rs",
+    "before": "                        let outcome = SealedBatchOutcome::Uncertain;\n",
+    "after": "                        let outcome = SealedBatchOutcome::Stopped;\n",
+    "test": "batches::tests::create::a_create_that_ends_without_a_settled_answer_may_exist_and_both_files_stay",
+    "target": "lib"
+  },
+  {
+    "name": "sealed-an-earlier-send-is-remembered",
+    "file": "crates/trusted-router/src/batches/create.rs",
+    "before": "            first = false;\n",
+    "after": "",
+    "test": "batches::tests::create::after_an_earlier_send_a_gateway_that_does_not_know_the_seal_block_settles_nothing",
+    "target": "lib"
+  },
+  {
+    "name": "sealed-refusal-is-followed-by-a-read",
+    "file": "crates/trusted-router/src/batches/create.rs",
+    "before": "        if let Some(found) = evidence_of(&*self.outside, view).await {\n            return self.accepted(view, found.receipt).await;\n        }\n",
+    "after": "",
+    "test": "batches::tests::create::after_a_signed_refusal_whatever_the_epoch_signed_for_the_batch_is_an_acceptance",
+    "target": "lib"
+  },
+  {
+    "name": "sealed-no-replacement-of-an-accepted-job",
+    "file": "crates/trusted-router/src/batches/create.rs",
+    "before": "if old.stage.state() == SealedBatchState::Accepted {",
+    "after": "if false {",
+    "test": "batches::tests::create::only_a_job_that_is_not_known_to_be_accepted_can_be_replaced",
+    "target": "lib"
+  },
+  {
+    "name": "sealed-replaced-job-names-a-batch",
+    "file": "crates/trusted-router/src/batches/job.rs",
+    "before": "if check_batch_id(given.unwrap_or_default(), \"replaces.batch_id\").map_err(not_sealed)? != id {",
+    "after": "if given != Some(id.as_str()) {",
+    "test": "batches::tests::job::one_wrong_member_refuses_the_file",
+    "target": "lib"
+  },
+  {
+    "name": "sealed-owner-comes-before-the-other-settings",
+    "file": "crates/trusted-router/src/batches/create.rs",
+    "before": "        let owner = owner(&*self.outside)?;\n        self.outside.usable()?;\n",
+    "after": "        self.outside.usable()?;\n        let owner = owner(&*self.outside)?;\n",
+    "test": "batches::tests::live::a_create_says_what_is_wrong_with_the_api_key_or_with_another_setting",
+    "target": "lib"
+  },
+  {
+    "name": "sealed-stored-body-is-the-jobs",
+    "file": "crates/trusted-router/src/batches/stored.rs",
+    "before": "if header != view.raw_header || enc != view.enc {",
+    "after": "if false {",
+    "test": "batches::tests::create::a_stored_body_that_is_not_the_jobs_is_not_sent",
+    "target": "lib"
+  },
+  {
+    "name": "sealed-stored-body-goes-with-its-owners-key",
+    "file": "crates/trusted-router/src/batches/create.rs",
+    "before": "if owner(&*self.outside)? != job.view.header.owner {",
+    "after": "if false {",
+    "test": "batches::tests::create::a_stored_body_goes_only_with_its_owners_key",
+    "target": "lib"
+  },
+  {
+    "name": "sealed-stored-body-stays-until-accepted",
+    "file": "crates/trusted-router/src/batches/stored.rs",
+    "before": "if now.stage.state() == SealedBatchState::Accepted {",
+    "after": "if now.stage.state() != SealedBatchState::Refused {",
+    "test": "batches::tests::create::the_body_stays_when_the_job_file_does_not_say_accepted_right_before_it_would_go",
+    "target": "lib"
+  },
+  {
+    "name": "sealed-receipt-signature",
+    "file": "crates/trusted-router/src/batches/reply.rs",
+    "before": "        .filter(|receipt| epoch_signed(&view.signing_public, &message, receipt))\n",
+    "after": "        .filter(|receipt| message.len() > receipt.len())\n",
+    "test": "batches::tests::reads::a_receipt_that_does_not_verify_leaves_the_job_as_it_was",
+    "target": "lib"
+  },
+  {
+    "name": "sealed-refusal-signature",
+    "file": "crates/trusted-router/src/batches/reply.rs",
+    "before": "if !epoch_signed(&view.signing_public, &message, &refusal.sig) {",
+    "after": "if message.is_empty() {",
+    "test": "batches::tests::create::after_an_answer_that_settles_nothing_the_same_bytes_are_sent_again",
+    "target": "lib"
+  },
+  {
+    "name": "sealed-detail-signature",
+    "file": "crates/trusted-router/src/batches/reply.rs",
+    "before": "if !epoch_signed(&view.signing_public, &message, &detail.sig) {",
+    "after": "if message.is_empty() {",
+    "test": "batches::tests::create::a_detail_that_does_not_verify_or_open_is_not_shown",
+    "target": "lib"
+  },
+  {
+    "name": "sealed-summary-signature",
+    "file": "crates/trusted-router/src/batches/results.rs",
+    "before": "if !epoch_signed(&view.signing_public, &message, &value.sig) {",
+    "after": "if message.is_empty() {",
+    "test": "batches::tests::reads::nothing_is_given_of_a_set_that_does_not_pass_its_checks",
+    "target": "lib"
+  },
+  {
+    "name": "sealed-answer-signature",
+    "file": "crates/trusted-router/src/batches/results.rs",
+    "before": "if !epoch_signed(&view.signing_public, &message, &answer.sig) {",
+    "after": "if message.is_empty() {",
+    "test": "batches::tests::reads::nothing_is_given_of_a_set_that_does_not_pass_its_checks",
+    "target": "lib"
+  },
+  {
+    "name": "sealed-whole-set-of-answers",
+    "file": "crates/trusted-router/src/batches/results.rs",
+    "before": "if !places.into_iter().eq((0..view.header.count).map(Some)) {",
+    "after": "if places.is_empty() {",
+    "test": "batches::tests::reads::nothing_is_given_of_a_set_that_does_not_pass_its_checks",
+    "target": "lib"
+  },
+  {
+    "name": "sealed-answer-of-the-kept-run",
+    "file": "crates/trusted-router/src/batches/results.rs",
+    "before": "check_signed(answer, view, run == Some(&answer.run))?;",
+    "after": "check_signed(answer, view, run.is_some())?;",
+    "test": "batches::tests::reads::the_answers_of_a_pool_order_come_from_the_runs_that_its_summary_keeps",
+    "target": "lib"
+  },
+  {
+    "name": "sealed-signatures-are-strict",
+    "file": "crates/trusted-router/src/batches/reply.rs",
+    "before": "        public\n            .verify_strict(message, &Signature::from_bytes(signature))\n            .is_ok()\n",
+    "after": "        let signature = Signature::from_bytes(signature);\n        ed25519_dalek::Verifier::verify(&public, message, &signature).is_ok()\n",
+    "test": "batches::tests::formats::signatures_are_checked_strictly",
+    "target": "lib"
+  },
+  {
+    "name": "sealed-private-bytes-are-not-described",
+    "file": "crates/trusted-router/src/batches/hpke.rs",
+    "before": "formatter.write_str(\"Private(..)\")",
+    "after": "write!(formatter, \"{:?}\", *self.0)",
+    "test": "batches::tests::hpke::a_private_half_is_not_in_its_description",
+    "target": "lib"
+  },
+  {
+    "name": "sealed-job-does-not-show-its-content",
+    "file": "crates/trusted-router/src/batches/read.rs",
+    "before": "            .field(\"plaintext_bytes\", &self.plaintext.len())\n",
+    "after": "            .field(\"plaintext_bytes\", &self.response)\n",
+    "test": "batches::tests::reads::results_come_in_request_order_each_verified_and_opened",
+    "target": "lib"
+  },
+  {
+    "name": "sealed-error-does-not-describe-the-gateways-words",
+    "file": "crates/trusted-router/src/batches/error.rs",
+    "before": "            .field(\"param\", &details.param)\n",
+    "after": "            .field(\"param\", &details.param)\n            .field(\"detail\", &details.detail_message)\n",
+    "test": "batches::tests::formats::an_errors_description_keeps_what_the_gateway_said_to_itself",
+    "target": "lib"
+  },
+  {
+    "name": "sealed-no-sender-with-given-randomness",
+    "file": "crates/trusted-router/src/batches/hpke.rs",
+    "before": "    #[cfg(test)]\n    pub(super) fn begin_with_given_randomness(",
+    "after": "    pub(super) fn begin_with_given_randomness(",
+    "test": "batches::tests::hpke::sealing_with_given_randomness_is_not_in_the_published_library",
+    "target": "lib"
+  },
+  {
+    "name": "sealed-read-carries-its-two-headers",
+    "file": "crates/trusted-router/src/batches/live.rs",
+    "before": "                headers.insert(\"tr-sealed-enc\", own(enc)?);\n",
+    "after": "",
+    "test": "batches::tests::live::each_request_goes_out_once_with_the_clients_headers_or_with_none_of_them",
+    "target": "lib"
+  },
+  {
+    "name": "sealed-answer-is-read-up-to-its-limit",
+    "file": "crates/trusted-router/src/batches/live.rs",
+    "before": "if body.len() > request.limit() {",
+    "after": "if body.len() > usize::MAX - request.limit() {",
+    "test": "batches::tests::live::an_answer_is_read_no_further_than_it_is_of_use",
+    "target": "lib"
+  },
+  {
+    "name": "sealed-evidence-is-read-up-to-its-limit",
+    "file": "crates/trusted-router/src/batches/trust.rs",
+    "before": "if body.len() > limit {",
+    "after": "if body.len() > usize::MAX - limit {",
+    "test": "batches::tests::trust::a_fetch_sends_nothing_but_its_request_and_takes_a_whole_200_answer_up_to_the_limit",
+    "target": "lib"
+  },
+  {
+    "name": "sealed-list-answer-is-in-no-coding",
+    "file": "crates/trusted-router/src/batches/trust.rs",
+    "before": "codings.iter().all(",
+    "after": "codings.iter().take(1).all(",
+    "test": "batches::tests::trust::a_fetch_gives_nothing_for_any_other_answer_and_is_not_made_again",
+    "target": "lib"
+  },
+  {
+    "name": "sealed-request-goes-to-the-one-host",
+    "file": "crates/trusted-router/src/batches/live.rs",
+    "before": "let mut url = self.client.api_base_url.clone();",
+    "after": "let mut url = self.client.api_base_urls.first().unwrap_or(&self.client.api_base_url).clone();",
+    "test": "batches::tests::live::a_request_goes_to_the_one_host_that_the_client_was_made_with",
+    "target": "lib"
+  },
+  {
+    "name": "sealed-key-request-has-a-minute",
+    "file": "crates/trusted-router/src/batches/live.rs",
+    "before": "const KEY_TIME: Duration = Duration::from_secs(60);",
+    "after": "const KEY_TIME: Duration = Duration::from_secs(600);",
+    "test": "batches::tests::live::the_sealing_key_has_a_minute_in_all_and_the_other_requests_what_the_client_allows",
+    "target": "lib"
+  },
+  {
+    "name": "sealed-telemetry-sees-no-unsealed-batch",
+    "file": "crates/trusted-router/src/batches.rs",
+    "before": "        client.telemetry = false;\n        client.telemetry_sink = None;\n",
+    "after": "",
+    "test": "batches::tests::unsealed::telemetry_sees_nothing_of_an_unsealed_batch",
+    "target": "lib"
+  },
+  {
+    "name": "sealed-unsealed-goes-to-one-host",
+    "file": "crates/trusted-router/src/batches.rs",
+    "before": "        client.api_base_urls = vec![client.api_base_url.clone()];\n",
+    "after": "",
+    "test": "batches::tests::unsealed::an_unsealed_batch_is_asked_for_at_the_one_host_that_made_it",
+    "target": "lib"
+  },
+  {
+    "name": "sealed-unsealed-id-in-its-form",
+    "file": "crates/trusted-router/src/batches.rs",
+    "before": "if check_batch_id(id, \"id\").is_err() {",
+    "after": "if id.is_empty() {",
+    "test": "batches::tests::unsealed::an_unsealed_batch_is_read_by_its_id_and_nothing_else_goes_into_the_path",
+    "target": "lib"
+  },
+  {
+    "name": "sealed-body-fits-in-a-create",
+    "file": "crates/trusted-router/src/batches/create.rs",
+    "before": "    if fitting < count {",
+    "after": "    if fitting == 0 {",
+    "test": "batches::tests::create::a_body_over_10_mib_is_refused_before_the_key_is_fetched_with_the_number_that_fits",
+    "target": "lib"
+  },
+  {
+    "name": "sealed-stored-bytes-in-one-spelling",
+    "file": "crates/trusted-router/src/batches/objects.rs",
+    "before": "    if read.write() != text {",
+    "after": "    if read.write().is_empty() {",
+    "test": "batches::tests::formats::stored_bytes_are_refused_by_what_breaks_their_spelling",
+    "target": "lib"
+  },
+  {
+    "name": "sealed-no-member-twice",
+    "file": "crates/trusted-router/src/batches/objects.rs",
+    "before": "    if value.gives_twice() {\n        return Err(duplicate());\n    }\n    let read = T::read(&value, Order::OneSpelling)?;",
+    "after": "    let read = T::read(&value, Order::OneSpelling)?;",
+    "test": "batches::tests::formats::stored_bytes_are_refused_by_what_breaks_their_spelling",
+    "target": "lib"
+  },
+  {
+    "name": "sealed-request-is-bound-to-its-place",
+    "file": "crates/trusted-router/src/batches/frame.rs",
+    "before": "canonical(\"item\", &[&index.to_be_bytes()])",
+    "after": "canonical(\"item\", &[&(index / 2).to_be_bytes()])",
+    "test": "batches::tests::formats::the_additional_data_names_the_position_of_a_request",
+    "target": "lib"
+  },
+  {
+    "name": "sealed-no-all-zero-exchange",
+    "file": "crates/trusted-router/src/batches/hpke.rs",
+    "before": "if constant_time_eq_32(&shared, &[0; 32]) {",
+    "after": "if constant_time_eq_32(&shared, &[1; 32]) {",
+    "test": "batches::tests::hpke::a_point_of_small_order_and_a_wrong_length_are_refused_in_both_directions",
+    "target": "lib"
+  },
+  {
+    "name": "sealed-seed-gives-the-jobs-key",
+    "file": "crates/trusted-router/src/batches/job.rs",
+    "before": "if PrivateHalf::from_seed(&seed).public().as_slice() != public {",
+    "after": "if PrivateHalf::from_seed(&seed).public().as_slice().is_empty() {",
+    "test": "batches::tests::job::a_seed_of_another_key_is_named_as_that_and_never_shown",
+    "target": "lib"
+  },
+  {
+    "name": "sealed-job-file-keeps-its-batch",
+    "file": "crates/trusted-router/src/batches/job.rs",
+    "before": "if expected.is_some_and(|expected| job.view.batch_id != expected) {",
+    "after": "if false {",
+    "test": "batches::tests::reads::a_job_never_follows_a_file_that_now_holds_another_batch",
+    "target": "lib"
+  },
+  {
+    "name": "sealed-status-in-an-unknown-word-is-not-shown",
+    "file": "crates/trusted-router/src/batches/read.rs",
+    "before": ".field(\"status\", &status.map(|status| named_status(Some(status))))",
+    "after": ".field(\"status\", &status)",
+    "test": "batches::tests::reads::a_status_is_described_without_what_nobody_signed",
+    "target": "lib"
+  },
+  {
+    "name": "sealed-unsigned-counts-are-not-shown",
+    "file": "crates/trusted-router/src/batches/read.rs",
+    "before": ".field(\"has_request_counts\", &self.request_counts.is_some())",
+    "after": ".field(\"has_request_counts\", &self.request_counts)",
+    "test": "batches::tests::reads::a_status_is_described_without_what_nobody_signed",
+    "target": "lib"
+  },
+  {
+    "name": "sealed-answers-open-with-the-key-of-the-saved-job",
+    "file": "crates/trusted-router/src/batches/read.rs",
+    "before": "            accept(place, &job.view, None)?;\n            let now = read_job_file(place, Some(&job.view.batch_id))?;\n            Ok((job.view, now.result_key, answers))\n",
+    "after": "            accept(place, &job.view, None)?;\n            Ok((job.view, job.result_key, answers))\n",
+    "test": "batches::tests::reads::the_answers_are_opened_with_the_key_that_the_job_file_has_in_the_end",
+    "target": "lib"
+  },
+  {
+    "name": "sealed-numbers-are-the-nearest",
+    "file": "crates/trusted-router/src/batches/json.rs",
+    "before": "spelled.parse().ok().and_then(Number::from_f64)",
+    "after": "serde_json::from_str(spelled).ok().and_then(Number::from_f64)",
+    "test": "batches::tests::json::a_caller_gets_a_whole_number_exactly_and_of_any_other_the_nearest",
+    "target": "lib"
+  },
+  {
+    "name": "sealed-values-are-bounded",
+    "file": "crates/trusted-router/src/batches/json.rs",
+    "before": "        self.pay(1)?;\n",
+    "after": "",
+    "test": "batches::tests::json::what_a_text_may_cost_is_bounded",
+    "target": "lib"
+  },
+  {
+    "name": "sealed-objects-cost-more-than-values",
+    "file": "crates/trusted-router/src/batches/json.rs",
+    "before": "        self.pay(OBJECT)?;\n",
+    "after": "",
+    "test": "batches::tests::json::what_a_text_may_cost_is_bounded",
+    "target": "lib"
+  },
+  {
+    "name": "sealed-names-cost-as-well",
+    "file": "crates/trusted-router/src/batches/json.rs",
+    "before": "            self.pay(1)?; // for the name\n",
+    "after": "",
+    "test": "batches::tests::json::what_a_text_may_cost_is_bounded",
+    "target": "lib"
+  },
+  {
+    "name": "sealed-opened-answers-have-room",
+    "file": "crates/trusted-router/src/batches/json.rs",
+    "before": "parse_within(text, LoneSurrogate::Replace, MAX_OPENED_COST)",
+    "after": "parse_within(text, LoneSurrogate::Replace, MAX_COST)",
+    "test": "batches::tests::json::what_a_text_may_cost_is_bounded",
+    "target": "lib"
+  },
+  {
+    "name": "sealed-opened-answers-may-cost-all-of-it",
+    "file": "crates/trusted-router/src/batches/json.rs",
+    "before": "parse_within(text, LoneSurrogate::Replace, MAX_OPENED_COST)",
+    "after": "parse_within(text, LoneSurrogate::Replace, MAX_OPENED_COST - 1)",
+    "test": "batches::tests::reads::an_answer_of_very_many_objects_is_given_as_it_opened",
+    "target": "lib"
+  },
+  {
+    "name": "sealed-lists-keep-no-spare-room",
+    "file": "crates/trusted-router/src/batches/json.rs",
+    "before": "                entries.shrink_to_fit(); // so that a value takes no more than its own place\n",
+    "after": "",
+    "test": "batches::tests::json::a_list_that_is_read_keeps_no_spare_room",
+    "target": "lib"
+  },
+  {
+    "name": "sealed-of-two-equal-members-the-last-is-taken",
+    "file": "crates/trusted-router/src/batches/json.rs",
+    "before": "members.iter_mut().rfind(",
+    "after": "members.iter_mut().find(",
+    "test": "batches::tests::json::a_member_that_is_taken_is_the_last_of_its_name",
+    "target": "lib"
+  },
+  {
+    "name": "sealed-evidence-leaves-the-systems-authorities-out",
+    "file": "crates/trusted-router/src/batches/trust.rs",
+    "before": "            .tls_built_in_root_certs(false)\n",
+    "after": "",
+    "test": "batches::tests::trust::the_connections_ask_for_the_compiled_in_authorities_alone",
+    "target": "lib"
+  },
+  {
+    "name": "sealed-evidence-goes-by-the-compiled-in-authorities",
+    "file": "crates/trusted-router/src/batches/trust.rs",
+    "before": "            .tls_built_in_webpki_certs(true)\n",
+    "after": "",
+    "test": "batches::tests::trust::the_connections_ask_for_the_compiled_in_authorities_alone",
+    "target": "lib"
+  },
+  {
+    "name": "sealed-bare-drive",
+    "file": "crates/trusted-router/src/batches/files.rs",
+    "before": "drive.is_ascii_alphabetic() && !matches!(rest, [b'/' | b'\\\\', ..])",
+    "after": "drive.is_ascii_alphabetic() && rest.is_empty()",
+    "test": "batches::tests::files::a_drive_without_its_folder_is_told_apart",
+    "target": "lib"
+  },
+  {
+    "name": "sealed-both-pool-terms-are-looked-for-first",
+    "file": "crates/trusted-router/src/batches/objects.rs",
+    "before": "    let (price, finish) = (\"max_price\", \"finish_within\");\n    // Both are looked for before the value of either is.\n    if let Some(name) = [price, finish]",
+    "after": "    let (price, finish) = (\"max_price\", \"finish_within\");\n    // Both are looked for before the value of either is.\n    if let Some(name) = [price]",
+    "test": "batches::tests::formats::the_terms_of_a_pool_order_are_known_and_complete",
+    "target": "lib"
+  },
+  {
+    "name": "sealed-no-request-past-the-last",
+    "file": "crates/trusted-router/src/batches/frame.rs",
+    "before": "is_ok_and(|index| index < MAX_REQUESTS)",
+    "after": "is_ok_and(|index| index <= MAX_REQUESTS)",
+    "test": "batches::tests::formats::the_additional_data_names_the_position_of_a_request",
+    "target": "lib"
+  },
+  {
+    "name": "sealed-written-file-is-known-by-its-own-number",
+    "file": "crates/trusted-router/src/batches/files.rs",
+    "before": "                Ok(FileInfo::of(&metadata))\n",
+    "after": "                drop(metadata);\n                FileInfo::at(&self.temporary)\n",
+    "test": "batches::tests::files::a_file_that_took_the_private_name_is_not_taken_for_the_one_that_was_written",
+    "target": "lib",
+    "only_on": "posix"
+  },
+  {
+    "name": "sealed-sigstore-root-is-the-public-one",
+    "file": "crates/trusted-router/src/batches/sigstore.rs",
+    "before": "SigstoreInstance::PublicGood",
+    "after": "SigstoreInstance::Staging",
+    "test": "batches::tests::sigstore::a_document_that_the_gateways_repository_signed_verifies_for_its_own_signer",
+    "target": "lib"
+  },
+  {
+    "name": "sealed-a-type-with-a-description-is-known",
+    "file": "crates/trusted-router/src/batches/job.rs",
+    "before": "#[derive(Clone, PartialEq, Eq)]\npub(super) struct KeyEvidence {",
+    "after": "#[derive(Clone, Debug, PartialEq, Eq)]\npub(super) struct KeyEvidence {",
+    "test": "batches::tests::shown::every_type_with_a_description_is_known_with_what_it_shows",
+    "target": "lib"
+  },
+  {
+    "name": "sealed-answer-is-described-without-its-content",
+    "file": "crates/trusted-router/src/batches/read.rs",
+    "before": "            .field(\"plaintext_bytes\", &self.plaintext.len())\n",
+    "after": "            .field(\"plaintext_bytes\", &self.plaintext)\n",
+    "test": "batches::tests::shown::a_type_that_describes_itself_leaves_its_content_out",
+    "target": "lib"
+  },
+  {
+    "name": "sealed-evidence-is-looked-at-right-before-the-seal",
+    "file": "crates/trusted-router/src/batches/trust.rs",
+    "before": "        still_holds(key, clock(), history)?;\n        let made = then()?;\n",
+    "after": "        let made = then()?;\n",
+    "test": "batches::tests::create::the_encapsulation_is_made_between_two_looks_at_the_evidence",
+    "target": "lib"
+  },
+  {
+    "name": "sealed-outside-keys-error-is-nobody-elses",
+    "file": "crates/trusted-router/src/batches/recipient.rs",
+    "before": "given.map_err(SealedBatchError::result_key)?",
+    "after": "given.map_err(|error| match error.downcast::<SealedBatchError>() {\n                    Ok(ours) => *ours,\n                    Err(other) => SealedBatchError::result_key(other),\n                })?",
+    "test": "batches::tests::reads::an_error_of_this_library_that_the_outside_key_gives_is_handed_on_unchanged",
+    "target": "lib"
+  },
+  {
+    "name": "sealed-count-below-every-integer-is-another-batchs",
+    "file": "crates/trusted-router/src/batches/json.rs",
+    "before": "(is_integer && spelled.parse().is_ok_and(f64::is_finite)).then_some(i64::MIN)",
+    "after": "(is_integer && spelled.is_empty()).then_some(i64::MIN)",
+    "test": "batches::tests::job::a_wrong_count_is_named_as_another_batchs_or_as_none",
+    "target": "lib"
+  },
+  {
+    "name": "client-description-has-no-api-key",
+    "file": "crates/trusted-router/src/client.rs",
+    "before": "            Some(_) => \"set\",\n",
+    "after": "            Some(key) => key,\n",
+    "test": "no_description_has_an_api_key_or_a_value_of_the_given_headers_in_it"
+  },
+  {
+    "name": "client-description-has-no-header-values",
+    "file": "crates/trusted-router/src/client.rs",
+    "before": "            .field(\"timeout\", &self.timeout)\n            .field(\"headers\", &Names(&self.headers))\n",
+    "after": "            .field(\"timeout\", &self.timeout)\n            .field(\"headers\", &self.headers)\n",
+    "test": "no_description_has_an_api_key_or_a_value_of_the_given_headers_in_it"
+  },
+  {
+    "name": "builder-description-has-no-default-headers",
+    "file": "crates/trusted-router/src/client.rs",
+    "before": "&self.http_client.is_some()",
+    "after": "&self.http_client",
+    "test": "no_description_has_an_api_key_or_a_value_of_the_given_headers_in_it"
+  },
+  {
+    "name": "client-description-has-no-user-of-a-url",
+    "file": "crates/trusted-router/src/client.rs",
+    "before": "let scheme = &url[..Position::BeforeUsername];",
+    "after": "let scheme = &url[..Position::BeforeHost];",
+    "test": "no_description_has_an_api_key_or_a_value_of_the_given_headers_in_it"
+  },
+  {
+    "name": "sign-in-description-has-no-key",
+    "file": "crates/trusted-router/src/oauth.rs",
+    "before": ".field(\"key\", &Whether(Some(&self.key)))",
+    "after": ".field(\"key\", &self.key)",
+    "test": "no_description_of_a_sign_in_shows_a_code_a_key_or_a_person"
+  },
+  {
+    "name": "sign-in-description-has-no-state-of-its-url",
+    "file": "crates/trusted-router/src/oauth.rs",
+    "before": ".field(\"url\", &address(self.url.as_str()))",
+    "after": ".field(\"url\", &self.url.as_str())",
+    "test": "no_description_of_a_sign_in_shows_a_verifier_or_a_state"
+  },
+  {
+    "name": "attestation-description-has-no-default-headers",
+    "file": "crates/trusted-router/src/attestation.rs",
+    "before": "            .debug_struct(\"DocumentVerificationOptions\")\n",
+    "after": "            .debug_struct(\"DocumentVerificationOptions\")\n            .field(\"http_client\", &self.http_client)\n",
+    "test": "no_description_has_a_given_http_client_or_a_credential_of_an_address_in_it"
+  },
+  {
+    "name": "destination-description-has-no-path",
+    "file": "crates/trusted-router/src/client.rs",
+    "before": "up_to(&url, Position::BeforePath)",
+    "after": "up_to(&url, Position::AfterPath)",
+    "test": "no_description_has_a_given_http_client_or_a_credential_of_an_address_in_it"
   }
 ]

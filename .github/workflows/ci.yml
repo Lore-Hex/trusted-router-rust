@@ -49,10 +49,6 @@ jobs:
           sudo apt-get update
           sudo apt-get install --yes faketime
           cargo test -p trusted-router --all-features --lib batches::tests::sigstore
-      - name: Boundary mutation gate
-        run: |
-          python scripts/test_mutation_check.py
-          python scripts/mutation_check.py
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
@@ -64,6 +60,25 @@ jobs:
         run: cargo doc --workspace --all-features --no-deps
         env:
           RUSTDOCFLAGS: -D warnings
+
+  # One changed line after the other, each with the test that has to notice it.
+  mutations:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+        part: [1, 2, 3]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: Boundary mutation gate
+        run: |
+          python scripts/test_mutation_check.py
+          python scripts/mutation_check.py --part ${{ matrix.part }}/3
 
   msrv:
     runs-on: ubuntu-latest
