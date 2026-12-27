@@ -1,8 +1,8 @@
 //! Asynchronous `TrustedRouter` client and typed endpoint methods.
 
 use crate::constants::{
-    DEFAULT_API_BASE_URL, DEFAULT_CONTROL_BASE_URL, DEFAULT_MAX_RETRIES, DEFAULT_REQUEST_TIMEOUT,
-    DEFAULT_STATUS_URL, DEFAULT_TRUST_RELEASE_URL,
+    DEFAULT_ANSWER_TIMEOUT, DEFAULT_API_BASE_URL, DEFAULT_CONTROL_BASE_URL, DEFAULT_MAX_RETRIES,
+    DEFAULT_REQUEST_TIMEOUT, DEFAULT_STATUS_URL, DEFAULT_TRUST_RELEASE_URL,
 };
 use crate::telemetry::reporter::{OwnedTransport, ReporterConfig, TelemetryReporter};
 use crate::telemetry::wire::{sdk_identity, sdk_user_agent};
@@ -127,6 +127,8 @@ pub struct ClientBuilder {
     pub(crate) control_base_url: String,
     pub(crate) workspace_id: Option<String>,
     pub(crate) timeout: Option<Duration>,
+    /// Whether the caller chose `timeout`.
+    pub(crate) timeout_set: bool,
     pub(crate) max_retries: usize,
     pub(crate) regional_failover: bool,
     pub(crate) telemetry: Option<bool>,
@@ -146,6 +148,7 @@ impl fmt::Debug for ClientBuilder {
             .field("control_base_url", &address(&self.control_base_url))
             .field("workspace_id", &self.workspace_id)
             .field("timeout", &self.timeout)
+            .field("timeout_set", &self.timeout_set)
             .field("max_retries", &self.max_retries)
             .field("regional_failover", &self.regional_failover)
             .field("telemetry", &self.telemetry)
@@ -167,6 +170,7 @@ impl Default for ClientBuilder {
             control_base_url: DEFAULT_CONTROL_BASE_URL.to_owned(),
             workspace_id: None,
             timeout: Some(DEFAULT_REQUEST_TIMEOUT),
+            timeout_set: false,
             max_retries: DEFAULT_MAX_RETRIES,
             regional_failover: true,
             telemetry: None,
@@ -204,9 +208,15 @@ impl ClientBuilder {
         self
     }
 
-    /// Sets the per-attempt request timeout. `None` disables it.
+    /// Sets the timeout of each attempt of every call. `None` disables it.
+    ///
+    /// Without this, `chat_completions`, `responses` and `messages`, which wait for a
+    /// whole answer, may take [`DEFAULT_ANSWER_TIMEOUT`](crate::DEFAULT_ANSWER_TIMEOUT),
+    /// and every other call [`DEFAULT_REQUEST_TIMEOUT`](crate::DEFAULT_REQUEST_TIMEOUT).
+    /// A stream is limited to that time for its opening, and for each silence after it.
     pub fn timeout(mut self, value: Option<Duration>) -> Self {
         self.timeout = value;
+        self.timeout_set = true;
         self
     }
 
@@ -361,6 +371,7 @@ impl ClientBuilder {
             control_base_url,
             workspace_id: self.workspace_id,
             timeout: self.timeout,
+            timeout_set: self.timeout_set,
             max_retries: self.max_retries,
             telemetry,
             telemetry_sink,
@@ -421,6 +432,8 @@ pub struct Client {
     pub(crate) control_base_url: Url,
     pub(crate) workspace_id: Option<String>,
     pub(crate) timeout: Option<Duration>,
+    /// Whether the caller chose `timeout`.
+    pub(crate) timeout_set: bool,
     pub(crate) max_retries: usize,
     /// Resolved once at build time (§6.3 precedence); `false` suppresses the
     /// `x-tr-client` header and the beacon, never the `User-Agent`.
@@ -496,9 +509,19 @@ impl Client {
         serde_json::from_slice(&bytes).map_err(|error| Error::Serialization(error.to_string()))
     }
 
+    /// The options of a call that waits for a whole answer. It gets the time that an answer
+    /// may take, unless the call or the client has a timeout of its own.
+    fn whole_answer(&self, options: &CallOptions) -> CallOptions {
+        let mut options = ensure_idempotency_key(options.clone());
+        if options.timeout.is_none() && !self.timeout_set {
+            options.timeout = Some(DEFAULT_ANSWER_TIMEOUT);
+        }
+        options
+    }
+
     /// Creates a non-streaming OpenAI-compatible chat completion.
     pub async fn chat_completions(&self, request: ChatRequest) -> Result<ChatCompletion> {
-        let options = ensure_idempotency_key(request.call_options.clone());
+        let options = self.whole_answer(&request.call_options);
         self.request(
             Plane::Inference,
             Method::POST,
@@ -511,7 +534,7 @@ impl Client {
 
     /// Creates a non-streaming stateless Responses API response.
     pub async fn responses(&self, request: ResponsesRequest) -> Result<ResponseObject> {
-        let options = ensure_idempotency_key(request.call_options.clone());
+        let options = self.whole_answer(&request.call_options);
         self.request(
             Plane::Inference,
             Method::POST,
@@ -540,7 +563,7 @@ impl Client {
 
     /// Sends an Anthropic-compatible Messages request.
     pub async fn messages(&self, request: MessagesRequest) -> Result<MessagesResponse> {
-        let options = ensure_idempotency_key(request.call_options.clone());
+        let options = self.whole_answer(&request.call_options);
         let body = serde_json::to_value(&request)
             .map_err(|error| Error::Serialization(error.to_string()))?;
         self.request(

@@ -563,6 +563,12 @@ idempotency keys automatically. Errors retain `layer`, `source`, `provider`,
 `request_id`, status, payload, and `Retry-After` so applications can make
 actionable retry decisions.
 
+`chat_completions`, `responses` and `messages` are not streamed: nothing arrives
+before the answer is complete, and the gateway allows an answer an hour. So each
+attempt may take an hour. Every other call may take two minutes, and a stream may be
+silent for two minutes. `ClientBuilder::timeout` sets one limit for all of them, and
+`CallOptions::timeout` that of one call.
+
 Money remains JSON integer or decimal data. The SDK never converts account
 balances or charges through floating point.
 
