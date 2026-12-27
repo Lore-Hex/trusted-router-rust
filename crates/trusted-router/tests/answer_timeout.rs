@@ -9,9 +9,11 @@
 //! can happen, so an hour passes at once.
 
 use std::collections::BTreeMap;
-use std::net::TcpListener;
+use std::io::{Read, Write};
+use std::net::{SocketAddr, TcpListener};
 use std::time::Duration;
 
+use futures_util::StreamExt;
 use http::Method;
 use serde_json::{json, Value};
 use tokio::time::Instant;
@@ -43,7 +45,16 @@ async fn patience(
 /// The time that the call takes to fail, in whole seconds, and its error.
 async fn failure(name: &str, builder: ClientBuilder, call: Option<Duration>) -> (Duration, Error) {
     let silent = TcpListener::bind("127.0.0.1:0").unwrap();
-    let base = format!("http://{}/v1", silent.local_addr().unwrap());
+    failure_at(silent.local_addr().unwrap(), name, builder, call).await
+}
+
+async fn failure_at(
+    address: SocketAddr,
+    name: &str,
+    builder: ClientBuilder,
+    call: Option<Duration>,
+) -> (Duration, Error) {
+    let base = format!("http://{address}/v1");
     let client = builder
         .api_key("sk-test")
         .api_base_url(&base)
@@ -96,12 +107,18 @@ async fn failure(name: &str, builder: ClientBuilder, call: Option<Duration>) -> 
         "chat_completions_stream" => {
             let mut request = ChatRequest::new("m", Vec::new());
             request.call_options = call_options;
-            client.chat_completions_stream(request).await.err()
+            match client.chat_completions_stream(request).await {
+                Ok(mut events) => events.next().await.unwrap().err(),
+                Err(error) => Some(error),
+            }
         }
         "responses_stream" => {
             let mut request = ResponsesRequest::text("m", "hi");
             request.call_options = call_options;
-            client.responses_stream(request).await.err()
+            match client.responses_stream(request).await {
+                Ok(mut events) => events.next().await.unwrap().err(),
+                Err(error) => Some(error),
+            }
         }
         "request" => client
             .request::<Value>(
@@ -197,4 +214,34 @@ async fn other_calls_and_streams_keep_their_limit() {
         assert_eq!(patience(name, None, None).await, TWO_MINUTES, "{name}");
     }
     assert_eq!(DEFAULT_REQUEST_TIMEOUT, TWO_MINUTES);
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_answer_that_has_begun_may_be_silent_for_as_long() {
+    let begun = [
+        ("chat_completions", HOUR),
+        ("responses", HOUR),
+        ("messages", HOUR),
+        ("embeddings", TWO_MINUTES),
+        ("chat_completions_stream", TWO_MINUTES),
+        ("responses_stream", TWO_MINUTES),
+    ];
+    for (name, limit) in begun {
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = server.local_addr().unwrap();
+        // The clock stands still while this thread works.
+        let connection = tokio::task::spawn_blocking(move || {
+            let (mut socket, _) = server.accept().unwrap();
+            assert_ne!(socket.read(&mut [0; 8192]).unwrap(), 0);
+            socket
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: 9\r\n\r\n")
+                .unwrap();
+            socket
+        });
+        let builder = Client::builder().max_retries(0);
+        let (waited, error) = failure_at(address, name, builder, None).await;
+        assert!(matches!(error, Error::Timeout(_)), "{name}: {error:?}");
+        assert_eq!(waited, limit, "{name}");
+        drop(connection.await.unwrap());
+    }
 }

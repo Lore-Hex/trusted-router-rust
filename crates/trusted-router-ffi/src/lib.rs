@@ -597,6 +597,45 @@ mod tests {
     }
 
     #[test]
+    fn a_generic_request_is_sent_as_it_is_given() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            let mut request = [0_u8; 8192];
+            let read = socket.read(&mut request).unwrap();
+            socket
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}")
+                .unwrap();
+            String::from_utf8_lossy(&request[..read]).to_ascii_lowercase()
+        });
+        let key = CString::new("sk-c-test").unwrap();
+        let base = CString::new(format!("http://{address}/v1")).unwrap();
+        let [method, path, body] =
+            ["POST", "/responses", "{}"].map(|text| CString::new(text).unwrap());
+        // SAFETY: all pointers remain valid for the calls, and each owned object is released once.
+        unsafe {
+            let client = tr_client_new(key.as_ptr(), base.as_ptr(), base.as_ptr());
+            let result = tr_request_json(
+                client,
+                0,
+                method.as_ptr(),
+                path.as_ptr(),
+                body.as_ptr(),
+                ptr::null(),
+                ptr::null(),
+            );
+            assert_eq!(result.http_status, 200);
+            tr_result_free(result);
+            tr_client_free(client);
+        }
+        let sent = server.join().unwrap();
+        assert!(sent.starts_with("post /v1/responses "));
+        // A key of the SDK's own, like the hour, is for a typed answer.
+        assert!(!sent.contains("idempotency-key"), "{sent}");
+    }
+
+    #[test]
     fn c_abi_contains_null_pointer_errors() {
         // SAFETY: null is explicitly accepted and converted into an error result.
         let result = unsafe {
