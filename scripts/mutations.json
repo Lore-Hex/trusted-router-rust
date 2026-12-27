@@ -816,7 +816,7 @@
     "name": "sealed-numbers-are-the-nearest",
     "file": "crates/trusted-router/src/batches/json.rs",
     "before": "spelled.parse().ok().and_then(Number::from_f64)",
-    "after": "serde_json::from_str(spelled).ok().and_then(Number::from_f64)",
+    "after": "spelled.parse::<f32>().ok().and_then(|near| Number::from_f64(f64::from(near)))",
     "test": "batches::tests::json::a_caller_gets_a_whole_number_exactly_and_of_any_other_the_nearest",
     "target": "lib"
   },

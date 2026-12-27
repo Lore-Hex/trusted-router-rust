@@ -4,6 +4,7 @@
 Only Python's standard library is needed. Never modifies the user's source files;
 original bytes on the copy are restored in finally, including on interruption.
 A compile error, missing/filtered test, stale pattern, or surviving mutant fails.
+So does a focused test that no longer passes when the last row is undone.
 """
 import argparse
 import json
@@ -88,6 +89,21 @@ def assert_test(output, name, outcome):
         raise RuntimeError(f"focused test {name!r} did not report {outcome}:\n{output}")
 
 
+def baseline(mutations, work, env, when):
+    """The rows' tests on the sources as they are, where every one of them has to pass.
+
+    After the last row this shows that the tests failed for the rows' changes: one whose
+    fixture went missing meanwhile, say, fails whatever a row changes.
+    """
+    for name, is_unit_test in sorted({focus(mutation) for mutation in mutations}):
+        # The first of these builds everything that the crate depends on.
+        code, output = run(test_command(name, is_unit_test), work, env, timeout=1800)
+        if code:
+            raise RuntimeError(f"baseline {when} the rows failed: {name}\n{output}")
+        assert_test(output, name, "ok")
+        print(f"baseline {when} the rows passed: {name}", flush=True)
+
+
 def static_probes(work, env, results, part=(1, 1)):
     probes = [
         ("unwrap_used", "fn boundary_probe(v: Option<u8>) -> u8 { v.unwrap() }"),
@@ -168,13 +184,7 @@ def main():
         # an artifact from a previous temporary root. Force baseline recompilation.
         for source in (work / "crates").rglob("*.rs"):
             source.touch()
-        for name, is_unit_test in sorted({focus(mutation) for mutation in mutations}):
-            # The first of these builds everything that the crate depends on.
-            code, output = run(test_command(name, is_unit_test), work, env, timeout=1800)
-            if code:
-                raise RuntimeError(f"baseline failed: {name}\n{output}")
-            assert_test(output, name, "ok")
-            print(f"baseline passed: {name}", flush=True)
+        baseline(mutations, work, env, "before")
         for mutation in mutations:
             path = work / mutation["file"]
             original = path.read_bytes()
@@ -192,6 +202,7 @@ def main():
                 print(json.dumps(result), flush=True)
             finally:
                 path.write_bytes(original)
+        baseline(mutations, work, env, "after")
         static_probes(work, env, results, args.part)
     probed = len(results) - len(mutations)
     report = {"wall_seconds": round(time.monotonic()-started, 3), "results": results,

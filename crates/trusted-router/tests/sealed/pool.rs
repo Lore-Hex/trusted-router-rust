@@ -10,11 +10,12 @@ use super::gateway::{
 use super::holder::random;
 use super::reads::refused;
 use super::support::{
-    b64, list, number, signing, text, unhex32, vectors, KeyStore, Seen, X25519, XWING,
+    b64, list, number, opener_of, signing, text, unhex32, vectors, KeyStore, Seen, X25519, XWING,
 };
 use crate::batches::call::Reply;
 use crate::batches::error::{SealedBatchErrorKind, SealedBatchOutcome};
 use crate::batches::files::name_of;
+use crate::batches::frame::Header;
 use crate::batches::hpke::{Private, PrivateHalf};
 use crate::batches::job::{
     job_file_bytes, write_new_job_file, HeldKey, JobFile, KeyEvidence, SealedBatchState, Stage,
@@ -131,6 +132,12 @@ async fn a_pool_job_that_the_gateway_made_is_sent_followed_and_read() {
         // Without ML-KEM-768 the library opens no answer to the other suite. With the key
         // kept elsewhere it takes every other step.
         let opens = text(&case["result_key"]["suite"]) == X25519;
+        assert_eq!(opener_of(&case["result_key"]).is_some(), opens);
+        let header = Header::parse(&b64(&case["header_b64"])).unwrap();
+        assert_eq!(header.result_public, b64(&case["result_key"]["public_b64"]));
+        let its = list(&case["expect"]["answers"]).iter();
+        let custom_ids: Vec<_> = its.map(|answer| answer["custom_id"].clone()).collect();
+        assert_eq!(*list(&case["custom_ids"]), custom_ids);
         let (world, client) = held(&case, (!opens).then_some("kept elsewhere"));
         let id = text(&case["batch_id"]);
         let says = |status: u16, member: &str| reply(status, text(&case[member]));

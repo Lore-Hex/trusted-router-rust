@@ -1,7 +1,7 @@
 //! The check of the sealing key on evidence that is given: every rule alone.
 
 use super::holder::{b64url, bytes_of, edited, image, Holder, NOW};
-use super::support::{number, refused, text, unhex, vectors, XWING};
+use super::support::{list, number, refused, text, unhex, vectors, XWING};
 use crate::batches::custody::{ChosenList, Pair};
 use crate::batches::document::{parse_document, SealingKeyDocument};
 use crate::batches::error::Sealed;
@@ -88,6 +88,45 @@ fn the_binding_and_the_policy_are_the_ones_of_the_shared_vectors() {
     );
     let accounts = json!([policy["service_account"]]);
     assert_eq!(claims["google_service_accounts"], accounts);
+}
+
+/// The policy's other values are the library's own, which are read in its source.
+#[test]
+fn the_librarys_own_values_are_the_ones_of_the_shared_policy() {
+    let policy = &vectors("sealing-document.json")["policy"];
+    let models: Vec<_> = list(&policy["hwmodels"])
+        .iter()
+        .map(Value::to_string)
+        .collect();
+    let evidence = include_str!("../../src/batches/evidence.rs");
+    for its in [
+        format!("const ATTESTATION_KIND: &str = {};", policy["att_kind"]),
+        format!(
+            "const HARDWARE_MODELS: [&str; {}] = [{}];",
+            models.len(),
+            models.join(", ")
+        ),
+        format!(
+            "const SEAL_WINDOW_SPARE: u64 = {};",
+            policy["seal_window_margin_seconds"]
+        ),
+        format!(
+            "text_at(&list, &[\"schema\"]) != Some({})",
+            policy["custody_list_schema"]
+        ),
+        format!(
+            "text_at(&list, &[\"plane\"]) != Some({})",
+            policy["custody_list_plane"]
+        ),
+    ] {
+        assert_eq!(evidence.matches(&its).count(), 1, "{its}");
+    }
+    let its = format!(
+        "const BUNDLE_MEDIA: &str = {};",
+        policy["bundle_media_type"]
+    );
+    let custody = include_str!("../../src/batches/custody.rs");
+    assert_eq!(custody.matches(&its).count(), 1, "{its}");
 }
 
 // --- step 1 ---------------------------------------------------------------------------

@@ -125,12 +125,17 @@ pub(super) fn view_of(batch: &Value, signer: &str) -> BatchView {
     BatchView::new(header, enc, epoch_id(), signing(signer)).unwrap()
 }
 
+/// The key pair that the seed of an X25519 key of the vectors gives: the one beside it.
+pub(super) fn pair_of(key: &Value) -> PrivateHalf {
+    let private = PrivateHalf::from_seed(&unhex32(&key["seed_hex"]));
+    assert_eq!(private.bytes().as_slice(), unhex(&key["private_hex"]));
+    assert_eq!(private.public().as_slice(), b64(&key["public_b64"]));
+    private
+}
+
 /// What opens for a result key of the vectors, or none for X-Wing.
 pub(super) fn opener_of(result_key: &Value) -> Option<Opener> {
-    (result_key["suite"] == X25519).then(|| {
-        let seed = unhex32(&result_key["seed_hex"]);
-        Opener::Seed(PrivateHalf::from_seed(&seed))
-    })
+    (result_key["suite"] == X25519).then(|| Opener::Seed(pair_of(result_key)))
 }
 
 /// Opens one message with a key that has nothing to wait for.

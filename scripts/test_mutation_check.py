@@ -13,8 +13,12 @@ from unittest.mock import patch
 import mutation_check as gate
 
 
+PASSES = (0, "test focused_probe ... ok\n")
+
+
 class MutationGateTests(unittest.TestCase):
-    def exercise(self, outcome, before="original\nvalue", system="posix", part=None, others=(), **more):
+    def exercise(self, outcome, before="original\nvalue", system="posix", part=None, others=(),
+                 afterwards=PASSES, **more):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary) / "source"
             work = Path(temporary) / "copy"
@@ -38,7 +42,7 @@ class MutationGateTests(unittest.TestCase):
                     patch.object(gate, "SYSTEM", system), \
                     patch("sys.argv", ["mutation_check.py", *(["--part", part] if part else [])]), \
                     patch.object(gate.tempfile, "TemporaryDirectory", return_value=contextlib.nullcontext(str(work))), \
-                    patch.object(gate, "run", side_effect=[(0, "test focused_probe ... ok\n"), outcome]) as cargo, \
+                    patch.object(gate, "run", side_effect=[PASSES, outcome, afterwards]) as cargo, \
                     patch.object(gate, "static_probes"), \
                     contextlib.redirect_stdout(output):
                 try:
@@ -69,6 +73,20 @@ class MutationGateTests(unittest.TestCase):
         error, _ = self.exercise((101, "running 0 tests\n"))
         self.assertIn("did not report FAILED", error)
 
+    def test_a_crash_of_the_tests_process_is_not_a_kill(self):
+        for said in ["", "test focused_probe ... "]:
+            error, _ = self.exercise((101, f"running 1 test\n{said}memory allocation of 9 bytes failed\n"
+                                           "error: test failed, to rerun pass `--lib`\n\nCaused by:\n"
+                                           "  process didn't exit successfully (signal: 6, SIGABRT)\n"))
+            self.assertIn("did not report FAILED", error)
+
+    def test_a_test_that_fails_without_a_change_at_the_end_fails_the_run(self):
+        fails = (101, "test focused_probe ... FAILED\n")
+        error, calls = self.exercise(fails, afterwards=fails)
+        self.assertIn("baseline after the rows failed: focused_probe", error)
+        self.assertEqual(calls, 3)
+        self.assertNotIn("PASS", self.output)
+
     def test_real_test_failure_is_a_kill(self):
         error, _ = self.exercise((101, "test focused_probe ... FAILED\n"))
         self.assertIsNone(error)
@@ -78,7 +96,7 @@ class MutationGateTests(unittest.TestCase):
     def test_a_unit_tests_row_builds_no_other_test_binary(self):
         error, _ = self.exercise((101, "test focused_probe ... FAILED\n"), target="lib")
         self.assertIsNone(error)
-        self.assertEqual(len(self.commands), 2)
+        self.assertEqual(len(self.commands), 3)
         for command in self.commands:
             self.assertEqual(command[-4:], ["--lib", "focused_probe", "--", "--exact"])
 
@@ -108,7 +126,7 @@ class MutationGateTests(unittest.TestCase):
         for part, name in [("1/2", "probe"), ("2/2", "other")]:
             error, calls = self.exercise(dies, part=part, others=["other"])
             self.assertIsNone(error)
-            self.assertEqual(calls, 2)
+            self.assertEqual(calls, 3)
             self.assertIn(f'"name": "{name}"', self.output)
             self.assertIn(f"PASS: 1 rows noticed by their tests; 0 static probes rejected; part {part};", self.output)
 

@@ -3,8 +3,8 @@
 //! nobody runs fails.
 
 use super::support::{
-    answer_opens, b64, epoch_id, fixtures, list, now, number, opener_of, signing, text, unhex,
-    unhex32, vector_bytes, vector_files, vectors, view_of, Case, Seen, X25519, XWING,
+    answer_opens, b64, epoch_id, fixtures, list, now, number, opener_of, pair_of, signing, text,
+    unhex, unhex32, vector_bytes, vector_files, vectors, view_of, Case, Seen, X25519, XWING,
 };
 use crate::batches::error::{Sealed, SealedBatchError, SealedBatchErrorKind};
 use crate::batches::frame::{
@@ -25,6 +25,7 @@ use crate::batches::reply::{
     verify_stored_refusal, CreateReply,
 };
 use crate::batches::results::{check_answers, check_single_answer, check_summary, BatchView};
+use ed25519_dalek::SigningKey;
 use ring::aead::{Aad, LessSafeKey, Nonce, UnboundKey, AES_256_GCM};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
@@ -170,15 +171,24 @@ pub(super) fn open_create(raw: &[u8], owner: &str, recipient: &PrivateHalf) -> O
     }
 }
 
+/// The key of the epoch that a case's recipient names, with the recipient's values.
+fn sealing_key(case: &Value) -> Value {
+    let (epochs, recipient) = (vectors("epochs.json"), &case["recipient"]);
+    let [epoch, suite] = ["epoch", "suite"].map(|name| text(&recipient[name]));
+    let key = &epochs["epochs"][epoch]["suites"][suite];
+    for (name, its) in [
+        ("key_id", "id"),
+        ("private_hex", "private_hex"),
+        ("public_b64", "public_b64"),
+    ] {
+        assert_eq!(recipient[name], key[its], "{name}");
+    }
+    key.clone()
+}
+
 /// The private half that an epoch's seed gives for X25519.
 fn sealing_private(case: &Value) -> PrivateHalf {
-    let epochs = vectors("epochs.json");
-    let keys = epochs["epochs"].as_object().unwrap().values();
-    let mut found = keys.map(|epoch| &epoch["suites"][X25519]);
-    let key = found
-        .find(|key| key["public_b64"] == case["recipient"]["public_b64"])
-        .unwrap();
-    PrivateHalf::from_seed(&unhex32(&key["derive_ikm_hex"]))
+    PrivateHalf::from_seed(&unhex32(&sealing_key(case)["derive_ikm_hex"]))
 }
 
 /// The verdict of a check in the words of the vectors.
@@ -256,6 +266,10 @@ mod run {
                 }
                 key.done();
             }
+            let signing = &epoch["result_signing"];
+            let key = SigningKey::from_bytes(&unhex32(&signing["seed_hex"])).verifying_key();
+            assert_eq!(key.as_bytes().as_slice(), b64(&signing["public_b64"]));
+            assert_eq!(signing["alg"], "Ed25519");
             epoch.done();
         }
     }
@@ -300,10 +314,15 @@ mod run {
                 })
             });
             assert_eq!(terms.unwrap_or(Value::Null), case["pool_terms"]);
+            // The terms are the header's last field, which is empty without any.
+            let block = unhex(&case["pool_block_hex"]);
+            let field = [&(block.len() as u32).to_be_bytes()[..], &block].concat();
+            assert!(raw.ends_with(&field) && header.pool.is_some() != block.is_empty());
             let enc = b64(&case["enc_b64"]);
             let id = batch_id(&header, raw, &enc).unwrap();
             assert_eq!(id, text(&case["batch_id"]));
-            let digest = text(&case["batch_id_input_sha256_hex"]);
+            let digest = hex(&sha256(&labelled("batch-id", &[raw, &enc])));
+            assert_eq!(digest, text(&case["batch_id_input_sha256_hex"]));
             assert_eq!(id.rsplit('_').next().unwrap(), &digest[..32]);
             case.done();
         }
@@ -338,6 +357,7 @@ mod run {
                 read_one_spelling(text(&case["seal_block_json"]).as_bytes()).unwrap();
             assert!(body.seal == seal);
             assert_eq!(seal.enc, enc);
+            assert_eq!(seal.key_id, text(&sealing_key(&case)["id"]));
             let described = Header {
                 suite: seal.suite,
                 key_id: seal.key_id,
@@ -558,12 +578,8 @@ mod run {
             for entry in case.each("refusals_that_must_not_be_accepted") {
                 let checked = view_of(&case["this_batch"], text(&entry["signing_key"]));
                 let read = stored(&checked, text(&entry["json"]));
-                assert_eq!(
-                    read,
-                    text(&entry["expect"]["reason"]),
-                    "{}",
-                    entry["variant"]
-                );
+                let read = json!({ "accepted": read == "accepted", "reason": read });
+                assert_eq!(read, entry["expect"], "{}", entry["variant"]);
                 entry.done();
             }
             case.done();
@@ -581,12 +597,7 @@ mod run {
 
     /// Its private half, when it is one that this library has.
     fn half_of(key: &Value) -> Option<PrivateHalf> {
-        (key["suite"] == X25519).then(|| {
-            let private = PrivateHalf::from_seed(&unhex32(&key["seed_hex"]));
-            assert_eq!(private.bytes().as_slice(), unhex(&key["private_hex"]));
-            assert_eq!(private.public().as_slice(), b64(&key["public_b64"]));
-            private
-        })
+        (key["suite"] == X25519).then(|| pair_of(key))
     }
 
     /// The key schedule of one message, given its shared secret.
@@ -611,6 +622,22 @@ mod run {
         is_scheduled(&shared, info, hpke);
     }
 
+    /// The gateway's message to this key, sealed here with the same randomness: its enc and
+    /// its ciphertext.
+    fn sealed_again(private: &PrivateHalf, given: &Value, info: &[u8], plaintext: &str) -> Vec<u8> {
+        let randomness = unhex32(&given["ikm_e_hex"]);
+        let ephemeral = PrivateHalf::from_seed(&randomness);
+        assert_eq!(
+            ephemeral.bytes().as_slice(),
+            unhex(&given["ephemeral_private_hex"])
+        );
+        let mut sender =
+            Sender::begin_with_given_randomness(&randomness, &private.public(), info).unwrap();
+        assert_eq!(sender.enc().as_slice(), b64(&given["ephemeral_public_b64"]));
+        let ciphertext = sender.seal(b"", plaintext.as_bytes()).unwrap();
+        [sender.enc().as_slice(), &ciphertext].concat()
+    }
+
     pub(super) fn details_of_a_request_that_is_not_valid(seen: &Seen) {
         for case in seen.cases("receipt-refusal-detail.json", "cases") {
             let view = view_of(&case["this_batch"], "epoch");
@@ -631,9 +658,17 @@ mod run {
                 &parts.ciphertext,
             );
             assert_eq!(hex(&message), text(&detail["signature_message_hex"]));
+            let plaintext = text(&detail["plaintext"]);
+            let told = detail_plaintext(plaintext.as_bytes(), view.header.count).unwrap();
+            assert_eq!(told.index, number(&detail["index"]));
+            assert_eq!(told.rule, text(&detail["rule"]));
+            assert_eq!(told.message, text(&detail["message"]));
             let key = result_key(&case["name"]);
-            if let Some(private) = half_of(&key) {
-                is_sealed_to(&private, &parts.enc, &info, &detail["hpke"]);
+            let private = half_of(&key);
+            if let Some(private) = &private {
+                is_sealed_to(private, &parts.enc, &info, &detail["hpke"]);
+                let again = sealed_again(private, &detail["sender_randomness"], &info, plaintext);
+                assert_eq!(again, [parts.enc, parts.ciphertext].concat());
             }
             let opener = opener_of(&key);
             let shown = |view: &BatchView, raw: &str| {
@@ -645,9 +680,7 @@ mod run {
             };
             if opener.is_some() {
                 let read = shown(&view, raw).unwrap_or_else(|error| panic!("{error}"));
-                assert_eq!(read.index, number(&detail["index"]));
-                assert_eq!(read.rule, text(&detail["rule"]));
-                assert_eq!(read.message, text(&detail["message"]));
+                assert!(read == told);
             }
             for entry in case.each("validation_detail.details_that_must_not_be_shown") {
                 let checked = if entry["checked_by"] == "this_batch" {
@@ -659,8 +692,23 @@ mod run {
                     "detail_plaintext" if opener.is_none() => "needs X-Wing",
                     expected => expected,
                 };
-                let read = reason(shown(checked, text(&entry["detail_json"])));
-                assert_eq!(read, expected, "{}", entry["variant"]);
+                let raw = text(&entry["detail_json"]);
+                let read = shown(checked, raw);
+                assert_eq!(
+                    entry["expect"]["shown"],
+                    read.is_ok(),
+                    "{}",
+                    entry["variant"]
+                );
+                assert_eq!(reason(read), expected, "{}", entry["variant"]);
+                if let (Some(private), Some(hpke)) = (&private, entry.get("hpke")) {
+                    // Another batch's detail is bound to that batch.
+                    let its = entry["variant"] == "detail_of_another_batch";
+                    let its = if its { &other } else { &view };
+                    let info = create_error_info(&its.batch_id, &its.header_hash);
+                    let parts: SealedDetail = read_one_spelling(raw.as_bytes()).unwrap();
+                    is_sealed_to(private, &parts.enc, &info, hpke);
+                }
                 entry.done();
             }
             case.done();
@@ -755,6 +803,9 @@ mod run {
                 hex(&message),
                 text(&case["summary"]["signature_message_hex"])
             );
+            let unsigned = sha256(text(&case["summary"]["unsigned_json"]).as_bytes());
+            let fields: [&[u8]; 2] = [view.batch_id.as_bytes(), &unsigned];
+            assert_eq!(message, labelled("batch-final", &fields));
             assert_eq!(rebuilt::<FinalSummary>(summary).unwrap().write(), summary);
             let private = half_of(&case["result_key"]);
             for entry in case.each("answers") {
@@ -766,6 +817,10 @@ mod run {
                 assert_eq!(hex(&message), text(&entry["signature_message_hex"]));
                 if let Some(private) = &private {
                     is_sealed_to(private, &answer.enc, &info, &entry["hpke"]);
+                    let (given, plaintext) =
+                        (&entry["sender_randomness"], text(&entry["plaintext"]));
+                    let again = sealed_again(private, given, &info, plaintext);
+                    assert_eq!(again, [answer.enc, answer.ciphertext].concat());
                 }
                 entry.done();
             }
@@ -1000,7 +1055,7 @@ mod run {
 
 #[test]
 fn a_summary_signed_for_another_header_is_refused_by_name() {
-    use ed25519_dalek::{Signer as _, SigningKey};
+    use ed25519_dalek::Signer as _;
     let file = vectors("answers.json");
     let case = list(&file["cases"])
         .iter()

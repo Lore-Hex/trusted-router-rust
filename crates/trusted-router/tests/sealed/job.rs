@@ -3,7 +3,7 @@
 
 use super::files::{job_file, place, said, Folder};
 use super::support::{
-    b64, list, number, opens, text, to_b64, unhex32, vectors, KeyStore, Seen, XWING,
+    b64, list, number, opens, pair_of, text, to_b64, unhex, unhex32, vectors, KeyStore, Seen, XWING,
 };
 use crate::batches::error::{SealedBatchError, SealedBatchErrorKind};
 use crate::batches::files::{taken, FileInfo, JobPlace, Step};
@@ -108,7 +108,10 @@ fn answer_opens(case: &Value, job: &JobFile, name: &str) {
         return;
     };
     let opener = match &job.result_key {
-        HeldKey::Seed(seed) => Opener::Seed(PrivateHalf::from_seed(seed)),
+        HeldKey::Seed(seed) => {
+            assert_eq!(seed.as_slice(), unhex(&case["result_key"]["seed_hex"]));
+            Opener::Seed(pair_of(&case["result_key"]))
+        }
         HeldKey::External(named) => {
             assert_ne!(named, "");
             let private = PrivateHalf::from_bytes(unhex32(&case["result_key"]["private_hex"]));
